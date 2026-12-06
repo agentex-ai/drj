@@ -18,7 +18,7 @@ GRADIENTS = (
 )
 
 
-def score_tables(readme):
+def score_tables(readme, benchmark_heading):
     tokens = MarkdownIt("commonmark").enable("table").parse(readme)
     tables = {}
     active = False
@@ -28,7 +28,7 @@ def score_tables(readme):
         if token.type == "heading_open":
             heading = tokens[index + 1].content
             if token.tag == "h2":
-                active = heading == "公开评测"
+                active = heading == benchmark_heading
                 section = None
             elif active and token.tag == "h3":
                 section = heading
@@ -55,7 +55,8 @@ def draw_panel(ax, title, unit, names, entries, scores):
         next(row[first:first + 2] for row in scores[section][1:] if row[0] == metric)
         for _, section, metric, first in entries
     ]
-    scale = Decimal(1000) if unit == "秒" else Decimal(1)
+    seconds = unit in ("秒", "Seconds")
+    scale = Decimal(1000) if seconds else Decimal(1)
     values = [[value(cell) / scale for cell in pair] for pair in groups]
     ymax = 100 if unit == "%" else max(number for pair in values for number in pair)
     padding = 1.22 if len(entries) == 1 else .72
@@ -78,7 +79,7 @@ def draw_panel(ax, title, unit, names, entries, scores):
                 ax.imshow([[0], [1]], extent=(x - .07, x + .07, 0, float(number)),
                           origin="lower", aspect="auto", interpolation="bicubic", cmap=gradient, zorder=3)
             cell = cells[index]
-            label = f"{number:,.2f}" if unit == "秒" else cell.strip("*")
+            label = f"{number:,.2f}" if seconds else cell.strip("*")
             bold = cell.startswith("**") and cell.endswith("**")
             ax.annotate(label, (x, float(number)), xytext=(0, 4),
                         textcoords="offset points", ha="center", va="bottom", fontsize=10,
@@ -96,50 +97,82 @@ def main():
     cli.add_argument("--version", required=True)
     args = cli.parse_args()
     readme = args.readme.read_text(encoding="utf-8")
-    scores = score_tables(readme)
-    benchmark_section = readme.partition("## 公开评测\n")[2]
+    # ponytail: Match the two published README layouts directly. Use a shared data file if their tables diverge.
+    english = "## Public benchmarks\n" in readme
+
+    def local(chinese_text, english_text):
+        return english_text if english else chinese_text
+
+    heading = local("公开评测", "Public benchmarks")
+    benchmark_section = readme.partition(f"## {heading}\n")[2]
     if not benchmark_section.lstrip().startswith(args.version + " "):
         cli.error("the README benchmark section must match --version")
-    available = {font.name for font in font_manager.fontManager.ttflist}
-    font = next((name for name in ("Microsoft YaHei", "Noto Sans CJK SC", "WenQuanYi Zen Hei") if name in available), None)
-    if font is None:
-        cli.error("install a CJK font to render the Chinese labels")
+    scores = score_tables(readme, heading)
+    font = "DejaVu Sans"
+    if not english:
+        available = {font.name for font in font_manager.fontManager.ttflist}
+        font = next((name for name in ("Microsoft YaHei", "Noto Sans CJK SC", "WenQuanYi Zen Hei") if name in available), None)
+        if font is None:
+            cli.error("install a CJK font to render the Chinese labels")
     plt.rcParams.update({"font.family": font, "text.color": INK, "figure.facecolor": PAPER, "axes.facecolor": PAPER})
 
-    reading = "公网阅读与上下文体积"
-    offline = "固定 HTML 正文提取（130 页）"
-    research = "DRJ 研究自测"
-    paired = next(row for row in scores[reading] if row[0] == "上下文统计配对页数")
+    search = local("搜索", "Search")
+    reading = local("公网阅读与上下文体积", "Live reading and context size")
+    offline = local("固定 HTML 正文提取（130 页）", "Fixed HTML extraction (130 pages)")
+    crawling = local("爬取（3 站）", "Crawling (3 sites)")
+    pdf = local("PDF 正文提取（5 份文件）", "PDF extraction (5 files)")
+    research = local("DRJ 研究自测", "DRJ research self-tests")
+    paired_metric = local("上下文统计配对页数", "Paired pages for context measurement")
+    paired = next(row for row in scores[reading] if row[0] == paired_metric)
+    passage_recall = local("正文片段召回", "Passage recall")
+    latency = local("P95 毫秒", "P95 ms")
+    tokens = local("正文 P50 Token", "Markdown P50 tokens")
+    evidence_recall = local("证据召回", "Evidence recall")
+    evidence_f1 = local("证据 F1", "Evidence F1")
+    main_pages = local("主集 · 24 页", "Main · 24 pages")
+    expanded_pages = local("扩展 · 24 页", "Expanded · 24 pages")
+    seconds = local("秒", "Seconds")
+    automatic = local("自动发现", "Automatic")
     html_tools = ("DRJ", "Crawl4AI")
     panels = (
-        ("搜索排序 · nDCG@10", "%", ("DRJ", "DDGS"),
-         (("主集 · 48 题", "搜索", "nDCG@10", 1), ("官方文档 · 12 题", "搜索", "nDCG@10", 3))),
-        ("公网阅读 · 正文片段召回", "%", html_tools,
-         (("主集 · 24 页", reading, "正文片段召回", 1), ("扩展 · 24 页", reading, "正文片段召回", 3))),
-        ("公网阅读 · P95 耗时", "秒", html_tools,
-         (("主集 · 24 页", reading, "P95 毫秒", 1), ("扩展 · 24 页", reading, "P95 毫秒", 3))),
-        ("阅读上下文 · 每页 P50 Token", "Token", html_tools,
-         ((f"主集 · {paired[1]} 对", reading, "正文 P50 Token", 1),
-          (f"扩展 · {paired[3]} 对", reading, "正文 P50 Token", 3))),
-        ("固定 HTML 正文提取 · 130 页", "%", html_tools,
-         (("召回", offline, "正文召回", 1), ("F1", offline, "正文 F1", 1))),
-        ("站点爬取 · 目标页覆盖", "%", html_tools,
-         (("3 站", "爬取（3 站）", "目标页覆盖率", 1),)),
-        ("PDF 正文提取 · P95 耗时", "秒", ("DRJ", "pypdf"),
-         (("5 份 · 双方召回 100%", "PDF 正文提取（5 份文件）", "P95 毫秒", 1),)),
-        ("公网研究自测 · 12 题", "%", ("自动发现", "指定来源"),
-         (("证据召回", research, "证据召回", 1), ("证据 F1", research, "证据 F1", 1))),
-        ("PDF 研究自测 · 2 题", "%", ("自动发现", "指定 PDF"),
-         (("证据召回", research, "证据召回", 3), ("页码召回", research, "已核验 PDF 页码召回", 3))),
+        (local("搜索排序 · nDCG@10", "Search ranking · nDCG@10"), "%", ("DRJ", "DDGS"),
+         ((local("主集 · 48 题", "Main\n48 queries"), search, "nDCG@10", 1),
+          (local("官方文档 · 12 题", "Official docs\n12 queries"), search, "nDCG@10", 3))),
+        (local("公网阅读 · 正文片段召回", "Live reading · Passage recall"), "%", html_tools,
+         ((main_pages, reading, passage_recall, 1), (expanded_pages, reading, passage_recall, 3))),
+        (local("公网阅读 · P95 耗时", "Live reading · P95 latency"), seconds, html_tools,
+         ((main_pages, reading, latency, 1), (expanded_pages, reading, latency, 3))),
+        (local("阅读上下文 · 每页 P50 Token", "Context · P50 tokens per page"), local("Token", "Tokens"), html_tools,
+         ((local(f"主集 · {paired[1]} 对", f"Main\n{paired[1]} paired pages"), reading, tokens, 1),
+          (local(f"扩展 · {paired[3]} 对", f"Expanded\n{paired[3]} paired pages"), reading, tokens, 3))),
+        (local("固定 HTML 正文提取 · 130 页", "Fixed HTML extraction · 130 pages"), "%", html_tools,
+         ((local("召回", "Recall"), offline, local("正文召回", "Main-text recall"), 1),
+          ("F1", offline, local("正文 F1", "Main-text F1"), 1))),
+        (local("站点爬取 · 目标页覆盖", "Crawling · Target-page coverage"), "%", html_tools,
+         ((local("3 站", "3 sites"), crawling, local("目标页覆盖率", "Target-page coverage"), 1),)),
+        (local("PDF 正文提取 · P95 耗时", "PDF extraction · P95 latency"), seconds, ("DRJ", "pypdf"),
+         ((local("5 份 · 双方召回 100%", "5 files · Both at 100% recall"), pdf, latency, 1),)),
+        (local("公网研究自测 · 12 题", "Live research self-test · 12 questions"), "%",
+         (automatic, local("指定来源", "With sources")),
+         ((evidence_recall, research, evidence_recall, 1), (evidence_f1, research, evidence_f1, 1))),
+        (local("PDF 研究自测 · 2 题", "PDF research self-test · 2 questions"), "%",
+         (automatic, local("指定 PDF", "With PDFs")),
+         ((evidence_recall, research, evidence_recall, 3),
+          (local("页码召回", "Page recall"), research, local("已核验 PDF 页码召回", "Verified PDF page recall"), 3))),
     )
     fig, axes = plt.subplots(3, 3, figsize=(15, 11.5), dpi=160)
     fig.subplots_adjust(left=.071, right=.963, top=.843, bottom=.083, wspace=.30, hspace=.82)
-    fig.text(.06, .962, "狄仁杰 · 测评重点分数", fontsize=28, weight="bold", va="top")
+    fig.text(.06, .962, local("狄仁杰 · 测评重点分数", "DiRenJie · Benchmark Highlights"),
+             fontsize=28, weight="bold", va="top")
     fig.text(.95, .960, args.version, fontsize=14, color=MUTED, ha="right", va="top")
-    fig.text(.063, .910, "同组较优值加粗 · 延迟和 Token 以较小值为优", fontsize=11, color=MUTED)
+    fig.text(.063, .910, local("同组较优值加粗 · 延迟和 Token 以较小值为优",
+                              "Better values are bold. Lower latency and token counts are better."),
+             fontsize=11, color=MUTED)
     for ax, (title, unit, names, entries) in zip(axes.flat, panels, strict=True):
         draw_panel(ax, title, unit, names, entries, scores)
-    fig.text(.063, .030, "正文 Token 为 o200k_base 对 Markdown 的离线估算。完整分数与复现数据见 README。",
+    fig.text(.063, .030, local("正文 Token 为 o200k_base 对 Markdown 的离线估算。完整分数与复现数据见 README。",
+                              "Markdown token counts are estimated offline with o200k_base. "
+                              "See the README for full scores and reproduction instructions."),
              fontsize=10.5, color=MUTED)
     fig.savefig(args.output)
     plt.close(fig)

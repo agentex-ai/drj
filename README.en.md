@@ -98,7 +98,7 @@ Hosts can also grant access to independent search, browser, content extraction, 
 
 v0.29.4 recorded 520 results on Windows x64. Bold marks the stronger value within each comparison. Equal values use regular type. The baselines are DDGS 9.16.1 (Yahoo), Crawl4AI 0.9.6 and pypdf 7.2.0. [Datasets, benchmark reports and reproduction](bench/README.md)
 
-[![DRJ v0.29.4 headline scores in a three-column vermilion and gray bar chart](docs/assets/bench/v0.29.4-benchmark-scores.png)](docs/assets/bench/v0.29.4-benchmark-scores.png)
+[![DRJ v0.29.4 benchmark highlights for search, reading, crawling, PDF extraction, and research](docs/assets/bench/v0.29.4-benchmark-scores.en.png)](docs/assets/bench/v0.29.4-benchmark-scores.en.png)
 
 ### Search
 

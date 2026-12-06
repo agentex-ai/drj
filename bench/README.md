@@ -212,10 +212,11 @@ curl.exe -fL https://codeload.github.com/mozilla/readability/zip/ab4027a8b376697
 
 研究质量分沿用 FiLens-Bench 的 70/30 权重。DRJ 的研究工具返回原文摘录，准确度按参考片段命中率计算。证据精确率以全部摘录为分母，命中至少一个参考片段且来源与引文核验通过的摘录计入分子。证据召回率以全部参考片段为分母。每题质量分为 `100 × (0.70 × 片段命中率 + 0.30 × 证据 F1)`，汇总取各题平均。 [FiLens-Bench 评分方法](https://github.com/orca-zhang/filens/blob/main/benchmarks/filens-bench/README.zh-CN.md#指标与评分)
 
-比较版本时先用同一版评分器复算旧 `raw.jsonl`。出图需要 Matplotlib 3.10.8 和系统上的微软雅黑或 Noto Sans CJK SC。用单轮评测的 `summary.csv` 生成图表，搜索、阅读和爬取对照取自同轮记录。
+比较版本时先用同一版评分器复算旧 `raw.jsonl`。出图需要 Matplotlib 3.10.8，中文图还需要系统上的微软雅黑或 Noto Sans CJK SC。用单轮评测的 `summary.csv` 生成图表，搜索、阅读和爬取对照取自同轮记录。
 
 ```powershell
-& ./target/bench-venv/Scripts/python.exe -m pip install matplotlib==3.10.8
+& ./target/bench-venv/Scripts/python.exe -m pip install matplotlib==3.10.8 markdown-it-py==4.3.0
 & ./target/bench-venv/Scripts/python.exe bench/plot_scores.py README.md target/bench-run/benchmark-scores.png --version v0.29.4
+& ./target/bench-venv/Scripts/python.exe bench/plot_scores.py README.en.md target/bench-run/benchmark-scores.en.png --version v0.29.4
 & ./target/bench-venv/Scripts/python.exe bench/plot.py target/bench-run/summary.csv target/bench-run/scorecard.png --version v0.29.4
 ```
