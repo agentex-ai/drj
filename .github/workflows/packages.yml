@@ -30,9 +30,18 @@ jobs:
           - runner: ubuntu-22.04-arm
             archive: drj-linux-arm64.tar.gz
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.source_ref || github.ref }}
+      - name: Download source archive
+        shell: bash
+        env:
+          SOURCE_REF: ${{ inputs.source_ref || github.ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --output "$RUNNER_TEMP/drj-source.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$SOURCE_REF"
+          tar -xzf "$RUNNER_TEMP/drj-source.tar.gz" --strip-components=1
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
