@@ -25,4 +25,5 @@ rustc-ice-*.txt
 
 # Local benchmark output and Python bytecode
 /bench/results/
+/bench/reports/
 __pycache__/

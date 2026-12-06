@@ -98,7 +98,7 @@ Hosts can also grant access to independent search, browser, content extraction, 
 
 v0.29.4 recorded 520 results on Windows x64. Bold marks the stronger value within each comparison. Equal values use regular type. The baselines are DDGS 9.16.1 (Yahoo), Crawl4AI 0.9.6 and pypdf 7.2.0. [Datasets, benchmark reports and reproduction](bench/README.md)
 
-[![DRJ v0.29.4 headline scores in a three-column vermilion and gray bar chart](bench/reports/windows-x64-v0.29.4/benchmark-scores.png)](bench/reports/windows-x64-v0.29.4/benchmark-scores.png)
+[![DRJ v0.29.4 headline scores in a three-column vermilion and gray bar chart](docs/assets/bench/v0.29.4-benchmark-scores.png)](docs/assets/bench/v0.29.4-benchmark-scores.png)
 
 ### Search
 
@@ -110,8 +110,6 @@ v0.29.4 recorded 520 results on Windows x64. Bold marks the stronger value withi
 | Judgment coverage | 30.4% | 9.8% | 10.0% | 7.1% |
 | P50 ms | **494** | 1,738 | **1,104** | 1,632 |
 | P95 ms | **2,105** | 2,260 | 2,166 | **1,785** |
-
-[Main benchmark report](bench/reports/windows-x64-v0.29.4/report.md) · [Official-documentation report](bench/reports/windows-x64-v0.29.4-reference/report.md)
 
 ### Live reading and context size
 
@@ -129,8 +127,6 @@ v0.29.4 recorded 520 results on Windows x64. Bold marks the stronger value withi
 
 The expanded suite covers nine languages. Default benchmark runs make zero model calls from the tools. Context tokens are estimated with `o200k_base` on paired pages with Markdown from both tools. The host model records total Agent session usage.
 
-[Expanded reading report](bench/reports/windows-x64-v0.29.4-reading/report.md) · [Main context-token samples](bench/reports/windows-x64-v0.29.4/read-cost.csv) · [Expanded context-token samples](bench/reports/windows-x64-v0.29.4-reading/read-cost.csv)
-
 ### Fixed HTML extraction (130 pages)
 
 | Metric | DRJ | Crawl4AI |
@@ -141,8 +137,6 @@ The expanded suite covers nine languages. Default benchmark runs make zero model
 | Main-text F1 | **89.1%** | 78.3% |
 | P50 ms | **22.74** | 48.53 |
 | P95 ms | 288.86 | **211.29** |
-
-[Mozilla Readability report](bench/reports/windows-x64-v0.29.4-readability/report.md)
 
 ### Crawling (3 sites)
 
@@ -155,8 +149,6 @@ The expanded suite covers nine languages. Default benchmark runs make zero model
 | P50 ms | **16,312** | 19,449 |
 | P95 ms | **16,341** | 20,557 |
 
-[Crawling report](bench/reports/windows-x64-v0.29.4/report.md)
-
 ### PDF extraction (5 files)
 
 | Metric | DRJ | pypdf |
@@ -168,8 +160,6 @@ The expanded suite covers nine languages. Default benchmark runs make zero model
 | P95 ms | **427** | 9,519 |
 
 Both extractors receive identical file bytes. Latency runs from extractor startup to text output.
-
-[PDF benchmark report](bench/reports/windows-x64-v0.29.4-pdf/report.md)
 
 ### DRJ research self-tests
 
@@ -188,8 +178,6 @@ Both extractors receive identical file bytes. Latency runs from extractor startu
 | P95 ms | 3,368 | **1,549** | 2,648 | **1,624** |
 
 Automatic runs receive the question. Runs with specified sources also receive reference URLs. Verified PDF page recall is scored in the PDF suite.
-
-[Live research scores](bench/reports/windows-x64-v0.29.4/scored.jsonl) · [PDF research scores](bench/reports/windows-x64-v0.29.4-pdf/scored.jsonl)
 
 [MIT License](LICENSE)
 

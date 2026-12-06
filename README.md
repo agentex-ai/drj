@@ -96,7 +96,7 @@ PDF 摘录带页码。爬取可凭任务编号续跑，也可与上次采集结�
 
 v0.29.4 在 Windows x64 上记录 520 条结果。各组加粗显示较优的成绩，持平值保留普通字体。搜索使用 DDGS 9.16.1（Yahoo），网页使用 Crawl4AI 0.9.6，PDF 使用 pypdf 7.2.0。 [语料、评测报告与复现](bench/README.md)
 
-[![DRJ v0.29.4 重点测评，三栏朱红与灰色纵向柱状图](bench/reports/windows-x64-v0.29.4/benchmark-scores.png)](bench/reports/windows-x64-v0.29.4/benchmark-scores.png)
+[![DRJ v0.29.4 重点测评，三栏朱红与灰色纵向柱状图](docs/assets/bench/v0.29.4-benchmark-scores.png)](docs/assets/bench/v0.29.4-benchmark-scores.png)
 
 ### 搜索
 
@@ -108,8 +108,6 @@ v0.29.4 在 Windows x64 上记录 520 条结果。各组加粗显示较优的成
 | 候选判定覆盖 | 30.4% | 9.8% | 10.0% | 7.1% |
 | P50 毫秒 | **494** | 1,738 | **1,104** | 1,632 |
 | P95 毫秒 | **2,105** | 2,260 | 2,166 | **1,785** |
-
-[主集报告](bench/reports/windows-x64-v0.29.4/report.md) · [官方文档报告](bench/reports/windows-x64-v0.29.4-reference/report.md)
 
 ### 公网阅读与上下文体积
 
@@ -127,8 +125,6 @@ v0.29.4 在 Windows x64 上记录 520 条结果。各组加粗显示较优的成
 
 扩展集覆盖 9 种语言。默认工具端模型调用为 0。上下文 Token 使用 `o200k_base` 估算两款工具均返回正文的配对页，统计范围为 Markdown 正文。Agent 会话总用量以宿主模型记录为准。
 
-[扩展阅读报告](bench/reports/windows-x64-v0.29.4-reading/report.md) · [主集 Token 明细](bench/reports/windows-x64-v0.29.4/read-cost.csv) · [扩展集 Token 明细](bench/reports/windows-x64-v0.29.4-reading/read-cost.csv)
-
 ### 固定 HTML 正文提取（130 页）
 
 | 指标 | DRJ | Crawl4AI |
@@ -139,8 +135,6 @@ v0.29.4 在 Windows x64 上记录 520 条结果。各组加粗显示较优的成
 | 正文 F1 | **89.1%** | 78.3% |
 | P50 毫秒 | **22.74** | 48.53 |
 | P95 毫秒 | 288.86 | **211.29** |
-
-[Mozilla Readability 同轮报告](bench/reports/windows-x64-v0.29.4-readability/report.md)
 
 ### 爬取（3 站）
 
@@ -153,8 +147,6 @@ v0.29.4 在 Windows x64 上记录 520 条结果。各组加粗显示较优的成
 | P50 毫秒 | **16,312** | 19,449 |
 | P95 毫秒 | **16,341** | 20,557 |
 
-[爬取报告](bench/reports/windows-x64-v0.29.4/report.md)
-
 ### PDF 正文提取（5 份文件）
 
 | 指标 | DRJ | pypdf |
@@ -166,8 +158,6 @@ v0.29.4 在 Windows x64 上记录 520 条结果。各组加粗显示较优的成
 | P95 毫秒 | **427** | 9,519 |
 
 提取器使用相同的文件字节，耗时从提取器启动到正文返回。
-
-[PDF 专项报告](bench/reports/windows-x64-v0.29.4-pdf/report.md)
 
 ### DRJ 研究自测
 
@@ -186,8 +176,6 @@ v0.29.4 在 Windows x64 上记录 520 条结果。各组加粗显示较优的成
 | P95 毫秒 | 3,368 | **1,549** | 2,648 | **1,624** |
 
 自动模式只给问题，指定来源模式同时给参考 URL。PDF 页码只在 PDF 专项中评分。
-
-[公网研究逐样本评分](bench/reports/windows-x64-v0.29.4/scored.jsonl) · [PDF 引文逐样本评分](bench/reports/windows-x64-v0.29.4-pdf/scored.jsonl)
 
 [MIT 许可证](LICENSE)
 
