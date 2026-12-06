@@ -4,6 +4,10 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Tag or branch to package (defaults to the dispatch ref)
+        type: string
 
 permissions:
   contents: read
@@ -27,6 +31,8 @@ jobs:
             archive: drj-linux-arm64.tar.gz
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
