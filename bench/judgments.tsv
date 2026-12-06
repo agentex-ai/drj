@@ -1,0 +1,44 @@
+case_id	url	grade	title
+en01	https://dev-doc.rust-lang.org/beta/std/sync/struct.OnceLock.html	2	OnceLock in std::sync
+en01	https://doc.rust-lang.org/beta/src/std/sync/once_lock.rs.html	1	OnceLock source
+en01	https://doc.rust-lang.org/src/std/sync/once_lock.rs.html	1	OnceLock source
+en01	https://doc.rust-lang.org/std/sync/index.html	1	std::sync module
+en01	https://docs.rs/embassy-sync/latest/embassy_sync/once_lock/struct.OnceLock.html	0	Embassy implementation
+en01	https://docs.rs/oncelock/latest/oncelock/	0	Third-party crate
+en02	https://deepwiki.com/rust-lang/cargo/2.2-workspaces	1	Cargo workspace explanation
+en02	https://dev-doc.rust-lang.org/beta/cargo/reference/workspaces.html	2	The Cargo Book beta
+en02	https://doc.rust-lang.org/book/ch14-03-cargo-workspaces.html	1	The Rust Book overview
+en02	https://doc.rust-lang.org/edition-guide/rust-2021/default-cargo-resolver.html	1	Cargo resolver
+en02	https://github.com/rust-lang/cargo/blob/master/doc/book/src/reference/workspaces.md	2	Cargo reference source
+en08	https://devdoc.net/web/developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Retry-After.html	1	MDN mirror
+en08	https://developer.mozilla.org/ja/docs/Web/HTTP/Reference/Headers/Retry-After	1	MDN Japanese
+en08	https://devtoolsmith.com/http-header/retry-after	1	Retry-After examples
+en08	https://http.dev/retry-after	1	Retry-After guide
+en08	https://learn.microsoft.com/en-us/microsoft-cloud/dev/dev-proxy/concepts/retry-after-header	1	Retry-After guidance
+en11	https://deepwiki.com/sqlite/sqlite/3.4-write-ahead-logging-(wal)	1	SQLite WAL explanation
+en11	https://documentation.xojo.com/topics/databases/supported_engines/sqlite/write-ahead_logging.html	1	SQLite WAL in Xojo
+en11	https://emby.media/learn/articles/storage/workload/databases/Server-WAL.html	1	SQLite WAL in Emby
+en11	https://sqldocs.org/sqlite-write-ahead-logging/	1	SQLite WAL guide
+en11	https://sqlite.org/docs.html	0	SQLite documentation index
+en17	https://archive.org/details/rfc9309	1	RFC mirror
+en17	https://datatracker.ietf.org/doc/draft-koster-rep/06/	1	Preceding draft
+en17	https://en.wikipedia.org/?curid=101673	1	Robots.txt overview
+en17	https://www.rfc-editor.org/info/rfc9309/	2	RFC Editor publication record
+en17	https://www.rfc-editor.org/rfc/rfc9309.pdf	2	Official PDF
+en22	https://docs.docker.com/	0	Docker documentation index
+en22	https://docs.docker.com/desktop/setup/install/windows-install/	0	Docker Desktop installer
+en22	https://hub.docker.com/	0	Docker image registry
+zh01	https://developer.mozilla.org/en-US/	0	MDN English homepage
+zh01	https://developer.mozilla.org/zh-CN/	0	MDN Chinese homepage
+zh01	https://github.com/mdn/content	0	MDN source repository
+zh07	https://docs.python.org/zh-cn/	0	Python Chinese documentation index
+zh07	https://docs.python.org/zh-cn/3/tutorial/index.html	0	Python tutorial index
+zh12	https://blog.csdn.net/qq_31270397/article/details/154573827	1	Chinese workflow tutorial
+zh12	https://docs.github.com/en	0	GitHub Docs homepage
+zh12	https://docs.github.com/zh/actions/concepts/workflows-and-actions/workflows?learn=getting_started	1	GitHub Chinese workflow overview
+zh13	https://kubernetes.io/	0	Kubernetes homepage
+zh13	https://kubernetes.io/zh/	0	Kubernetes Chinese homepage
+zh17	https://www.52pojie.cn/thread-1129287-1-1.html	0	OBS Studio
+zh21	https://rust-lang.org/	0	Rust homepage
+zh21	https://rust-lang.org/zh-CN/	0	Rust Chinese homepage
+zh21	https://rustwiki.org/zh-CN/book/ch01-00-getting-started.html	1	Chinese Rust Book introduction

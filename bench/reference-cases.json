@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "search": [
+    {"id":"ref01","locale":"en-US","query":"Rust std Option enum","gold":[{"url":"https://doc.rust-lang.org/std/option/enum.Option.html","grade":2}]},
+    {"id":"ref02","locale":"en-US","query":"Rust Cargo build scripts reference","gold":[{"url":"https://doc.rust-lang.org/cargo/reference/build-scripts.html","grade":2}]},
+    {"id":"ref03","locale":"en-US","query":"MDN PerformanceObserver interface","gold":[{"url":"https://developer.mozilla.org/en-US/docs/Web/API/PerformanceObserver","grade":2}]},
+    {"id":"ref04","locale":"zh-CN","query":"MDN Response 接口中文文档","gold":[{"url":"https://developer.mozilla.org/zh-CN/docs/Web/API/Response","grade":2}]},
+    {"id":"ref05","locale":"en-US","query":"RFC 9457 Problem Details for HTTP APIs","gold":[{"url":"https://www.rfc-editor.org/rfc/rfc9457.html","grade":2},{"url":"https://datatracker.ietf.org/doc/html/rfc9457","grade":2}]},
+    {"id":"ref06","locale":"en-US","query":"SQLite indexes on expressions","gold":[{"url":"https://sqlite.org/expridx.html","grade":2}]},
+    {"id":"ref07","locale":"en-US","query":"git reflog manual","gold":[{"url":"https://git-scm.com/docs/git-reflog","grade":2}]},
+    {"id":"ref08","locale":"en-US","query":"Python tomllib module documentation","gold":[{"url":"https://docs.python.org/3/library/tomllib.html","grade":2}]},
+    {"id":"ref09","locale":"zh-CN","query":"Python functools 中文文档","gold":[{"url":"https://docs.python.org/zh-cn/3/library/functools.html","grade":2}]},
+    {"id":"ref10","locale":"en-US","query":"Vue 3 Suspense guide","gold":[{"url":"https://vuejs.org/guide/built-ins/suspense.html","grade":2}]},
+    {"id":"ref11","locale":"en-US","query":"Kubernetes pod topology spread constraints","gold":[{"url":"https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/","grade":2}]},
+    {"id":"ref12","locale":"zh-CN","query":"Kubernetes 中文 Init Containers","gold":[{"url":"https://kubernetes.io/zh-cn/docs/concepts/workloads/pods/init-containers/","grade":2}]}
+  ],
+  "read": [],
+  "crawl": [],
+  "research": []
+}

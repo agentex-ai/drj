@@ -1,0 +1,48 @@
+name: Release packages
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            archive: drj-windows-x64.zip
+          - runner: macos-15-intel
+            archive: drj-macos-x64.tar.gz
+          - runner: macos-15
+            archive: drj-macos-arm64.tar.gz
+          - runner: ubuntu-22.04
+            archive: drj-linux-x64.tar.gz
+          - runner: ubuntu-22.04-arm
+            archive: drj-linux-arm64.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: rustup default stable
+      - run: cargo test --locked --release --target host-tuple
+      - if: runner.os == 'Windows'
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1
+      - if: runner.os != 'Windows'
+        run: sh scripts/package.sh
+      - run: python tests/package_smoke.py target/dist/${{ matrix.archive }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: target/dist/${{ matrix.archive }}
+          if-no-files-found: error

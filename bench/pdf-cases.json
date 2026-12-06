@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "search": [],
+  "read": [
+    {"id":"pdf-rep","url":"https://www.rfc-editor.org/rfc/rfc9309.pdf","include":["Robots Exclusion Protocol","robots.txt","User-Agent"],"exclude":[]},
+    {"id":"pdf-http","url":"https://www.rfc-editor.org/rfc/rfc9110.pdf","include":["HTTP Semantics","stateless application-level protocol"],"exclude":[]},
+    {"id":"pdf-w3c","url":"https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf","include":["Dummy PDF file"],"exclude":[]},
+    {"id":"pdf-attention","url":"https://arxiv.org/pdf/1706.03762","include":["Attention Is All You Need","The dominant sequence transduction models"],"exclude":[]},
+    {"id":"pdf-1040","url":"https://www.irs.gov/pub/irs-pdf/f1040.pdf","include":["U.S. Individual Income Tax Return","otherwise dispose of a digital asset"],"exclude":[]}
+  ],
+  "crawl": [],
+  "research": [
+    {"id":"pdf-rep-quote","locale":"en-US","query":"What is the Robots Exclusion Protocol robots.txt User-Agent rule?","include":["robots.txt","User-Agent"],"sources":["https://www.rfc-editor.org/rfc/rfc9309.pdf"],"equivalent_sources":["https://www.rfc-editor.org/rfc/rfc9309.html"]},
+    {"id":"pdf-retry-quote","locale":"en-US","query":"What are the valid formats for HTTP Retry-After?","include":["delay-seconds","HTTP-date"],"sources":["https://www.rfc-editor.org/rfc/rfc9110.pdf"],"equivalent_sources":["https://www.rfc-editor.org/rfc/rfc9110.html"]}
+  ]
+}

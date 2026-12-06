@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "search": [],
+  "read": [
+    {"id":"forms","url":"https://html.spec.whatwg.org/multipage/forms.html","language":"en","include":["Writing a form's user interface","Client-side form validation"],"exclude":["Last Updated"]},
+    {"id":"wcag","url":"https://www.w3.org/TR/2024/REC-WCAG22-20241212/","language":"en","include":["Web Content Accessibility Guidelines (WCAG) 2.2","Text Alternatives"],"exclude":[]},
+    {"id":"jcs","url":"https://www.rfc-editor.org/rfc/rfc8785.html","language":"en","include":["JSON Canonicalization Scheme","Cryptographic operations like hashing and signing"],"exclude":["RFC Editor Home"]},
+    {"id":"jsonpath","url":"https://www.rfc-editor.org/rfc/rfc9535.txt","language":"en","include":["JSONPath","selecting and extracting JSON values"],"exclude":[]},
+    {"id":"python-types","url":"https://docs.python.org/3.13/builtins/stdtypes.html","language":"en","include":["The principal built-in types are numerics","Truth Value Testing"],"exclude":["Previous topic"]},
+    {"id":"rust-attr","url":"https://doc.rust-lang.org/reference/attributes.html","language":"en","include":["An attribute is a general, free-form metadatum","InnerAttribute"],"exclude":["Keyboard shortcuts"]},
+    {"id":"django-query","url":"https://docs.djangoproject.com/en/5.2/topics/db/queries/","language":"en","include":["Making queries","retrieve, update and delete objects"],"exclude":["Getting Help"]},
+    {"id":"gpl","url":"https://www.gnu.org/licenses/gpl-3.0.en.html","language":"en","include":["free, copyleft license","Terms and Conditions"],"exclude":["Why Upgrade to GPLv3"]},
+    {"id":"wai-tables","url":"https://www.w3.org/WAI/tutorials/tables/","language":"en","include":["Data tables are used to organize data","Header cells must be marked up"],"exclude":["Skip to content"]},
+    {"id":"bank-holidays","url":"https://www.gov.uk/bank-holidays","language":"en","include":["Upcoming bank holidays in England and Wales","Day of the week","Northern Ireland"],"exclude":["Cookie settings"]},
+    {"id":"nasa-planets","url":"https://science.nasa.gov/solar-system/planets/","language":"en","include":["Our solar system has eight planets","What is a Planet?"],"exclude":["Explore This Section"]},
+    {"id":"usgs-water","url":"https://www.usgs.gov/special-topics/water-science-school/science/how-much-water-there-earth","language":"en","include":["About 71 percent of the Earth's surface is water-covered","the oceans hold about 96.5 percent"],"exclude":["An official website of the United States government"]},
+    {"id":"who-amr","url":"https://www.who.int/news-room/fact-sheets/detail/antimicrobial-resistance","language":"en","include":["Antimicrobial resistance (AMR)","bacteria, viruses, fungi and parasites"],"exclude":[]},
+    {"id":"mdn-ja","url":"https://developer.mozilla.org/ja/docs/Web/JavaScript/Reference/Global_Objects/Array/map","language":"ja","include":["Array.prototype.map()","新しい配列を生成します"],"exclude":["Always switch to English"]},
+    {"id":"mdn-fr","url":"https://developer.mozilla.org/fr/docs/Web/JavaScript/Reference/Global_Objects/Array/filter","language":"fr","include":["crée une copie superficielle","qui passent le test"],"exclude":["Always switch to English"]},
+    {"id":"mdn-de","url":"https://developer.mozilla.org/de/docs/Web/JavaScript/Reference/Global_Objects/Array/map","language":"de","include":["erstellt ein neues Array","jedes Element des ursprünglichen Arrays"],"exclude":["Always switch to English"]},
+    {"id":"mdn-es","url":"https://developer.mozilla.org/es/docs/Web/JavaScript/Reference/Global_Objects/Promise","language":"es","include":["de una operación asincrónica","su valor resultante"],"exclude":["Always switch to English"]},
+    {"id":"mdn-pt","url":"https://developer.mozilla.org/pt-BR/docs/Web/JavaScript/Reference/Statements/async_function","language":"pt-BR","include":["define uma função assíncrona","retorna um objeto AsyncFunction"],"exclude":["Always switch to English"]},
+    {"id":"mdn-zh","url":"https://developer.mozilla.org/zh-CN/docs/Web/CSS/Reference/Properties/display","language":"zh-CN","include":["块级或行级盒子","内部和外部的显示类型"],"exclude":["Always switch to English"]},
+    {"id":"mdn-ko","url":"https://developer.mozilla.org/ko/docs/Web/JavaScript/Reference/Global_Objects/Array/reduce","language":"ko","include":["배열의 각 요소에 대해","하나의 결과값을 반환합니다"],"exclude":["Always switch to English"]},
+    {"id":"wiki-ar","url":"https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D9%84%D8%BA%D8%A9_%D8%A7%D9%84%D8%B9%D8%B1%D8%A8%D9%8A%D8%A9","language":"ar","include":["أكثر اللغات السامية","من اليمين إلى اليسار"],"exclude":["تبديل عرض جدول المحتويات"]},
+    {"id":"wiki-es","url":"https://es.wikipedia.org/wiki/Tabla_peri%C3%B3dica_de_los_elementos","language":"es","include":["ordenados por su número atómico","siete filas y dieciocho columnas"],"exclude":["Cambiar a la tabla de contenidos"]},
+    {"id":"kube-deploy","url":"https://kubernetes.io/docs/concepts/workloads/controllers/deployment/","language":"en","include":["A Deployment provides declarative updates","rollout a ReplicaSet"],"exclude":["Edit this page"]},
+    {"id":"postgres-select","url":"https://www.postgresql.org/docs/17/sql-select.html","language":"en","include":["retrieve rows from a table or view","WITH RECURSIVE"],"exclude":["Supported Versions"]}
+  ],
+  "crawl": [],
+  "research": []
+}
