@@ -118,7 +118,11 @@ def main():
 
     search = local("搜索", "Search")
     reading = local("公网阅读与上下文体积", "Live reading and context size")
-    offline = local("固定 HTML 正文提取（130 页）", "Fixed HTML extraction (130 pages)")
+    replay_section = local("固定 HTML 正文复测（130 页）", "Fixed HTML extraction rerun (130 pages)")
+    replayed_html = replay_section in scores
+    offline = replay_section if replayed_html else local(
+        "固定 HTML 正文提取（130 页）", "Fixed HTML extraction (130 pages)"
+    )
     crawling = local("爬取（3 站）", "Crawling (3 sites)")
     pdf = local("PDF 正文提取（5 份文件）", "PDF extraction (5 files)")
     research = local("DRJ 研究自测", "DRJ research self-tests")
@@ -145,8 +149,8 @@ def main():
         (local("阅读上下文 · 每页 P50 Token", "Context · P50 tokens per page"), local("Token", "Tokens"), html_tools,
          ((local(f"主集 · {paired[1]} 对", f"Main\n{paired[1]} paired pages"), reading, tokens, 1),
           (local(f"扩展 · {paired[3]} 对", f"Expanded\n{paired[3]} paired pages"), reading, tokens, 3))),
-        (local("固定 HTML 正文提取 · 130 页", "Fixed HTML extraction · 130 pages"), "%", html_tools,
-         ((local("召回", "Recall"), offline, local("正文召回", "Main-text recall"), 1),
+        (local("固定 HTML · 130 页", "Fixed HTML · 130 pages"), "%", html_tools,
+         ((local("精确率", "Precision"), offline, local("正文精确率", "Main-text precision"), 1),
           ("F1", offline, local("正文 F1", "Main-text F1"), 1))),
         (local("站点爬取 · 目标页覆盖", "Crawling · Target-page coverage"), "%", html_tools,
          ((local("3 站", "3 sites"), crawling, local("目标页覆盖率", "Target-page coverage"), 1),)),
@@ -164,16 +168,20 @@ def main():
     fig.subplots_adjust(left=.071, right=.963, top=.843, bottom=.083, wspace=.30, hspace=.82)
     fig.text(.06, .962, local("狄仁杰 · 测评重点分数", "DiRenJie · Benchmark Highlights"),
              fontsize=28, weight="bold", va="top")
-    fig.text(.95, .960, args.version, fontsize=14, color=MUTED, ha="right", va="top")
+    version_label = args.version + local(" · HTML 复测", " · HTML rerun") if replayed_html else args.version
+    fig.text(.95, .960, version_label, fontsize=14, color=MUTED, ha="right", va="top")
     fig.text(.063, .910, local("同组较优值加粗 · 延迟和 Token 以较小值为优",
                               "Better values are bold. Lower latency and token counts are better."),
              fontsize=11, color=MUTED)
     for ax, (title, unit, names, entries) in zip(axes.flat, panels, strict=True):
         draw_panel(ax, title, unit, names, entries, scores)
-    fig.text(.063, .030, local("正文 Token 为 o200k_base 对 Markdown 的离线估算。完整分数与复现数据见 README。",
-                              "Markdown token counts are estimated offline with o200k_base. "
-                              "See the README for full scores and reproduction instructions."),
-             fontsize=10.5, color=MUTED)
+    note = local("正文 Token 由 o200k_base 离线估算。", "Markdown tokens are estimated with o200k_base.")
+    if replayed_html:
+        note += local(
+            f" 固定 HTML 采用当前代码复测，其余分项来自 {args.version} 发布评测。",
+            f" The fixed HTML panel uses the current reader rerun. The other panels use the {args.version} release results.",
+        )
+    fig.text(.063, .030, note, fontsize=10.5, color=MUTED)
     fig.savefig(args.output)
     plt.close(fig)
 

@@ -1,4 +1,6 @@
-use crate::{Engine, content, evidence, health, host, net, search, site, store, wire_slice};
+use crate::{
+    Engine, content, evidence, health, host, net, reference, search, site, store, wire_slice,
+};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -338,7 +340,8 @@ impl Engine {
             // ponytail: at most ten sources per job. Store the small checkpoint together
             // with the snapshot. Split source outcomes into rows if source limits grow.
             let tx = db.transaction()?;
-            let outcome = source_outcome(&tx, &terms, &requested, result)?;
+            let outcome =
+                source_outcome(&tx, &terms, &checkpoint.request.query, &requested, result)?;
             let discovery = checkpoint.discovery.as_mut().unwrap();
             let official_enough = rank < discovery.priority_sources
                 && lookup
@@ -637,7 +640,13 @@ fn discovery_query(query: &str) -> String {
     let compact = plain
         .split_whitespace()
         .filter(|word| {
-            (!evidence::topic_terms(word).is_empty() || matches!(*word, "C" | "R" | "Go"))
+            let version_or_section = word.contains('.')
+                && word
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()));
+            (!evidence::topic_terms(word).is_empty()
+                || version_or_section
+                || matches!(*word, "C" | "R" | "Go"))
                 && !matches!(*word, "的" | "和" | "中" | "如何")
         })
         .collect::<Vec<_>>()
@@ -820,6 +829,7 @@ async fn summarize(output: &mut Value) -> Result<()> {
 fn source_outcome(
     db: &Connection,
     terms: &HashSet<String>,
+    query: &str,
     requested: &Url,
     result: Result<(net::Page, content::Reading)>,
 ) -> Result<Outcome> {
@@ -836,7 +846,38 @@ fn source_outcome(
             json!({"url":page.url,"reason":reading.reason,"host_read":reading.host_trace}),
         ));
     };
-    let spans = evidence::passages(body, terms, &[], 3);
+    let passages = evidence::passages(body, terms, &[], 3);
+    let mut spans = if terms.contains("javascript") {
+        evidence::exact_call_examples(body, query)
+    } else {
+        Vec::new()
+    };
+    // An example already near the start of the highest-ranked passage keeps
+    // its surrounding explanation. Multiple calls need separate excerpts.
+    if let [example] = spans.as_slice()
+        && passages.first().is_some_and(|passage| {
+            passage.start <= example.start
+                && passage.end >= example.end
+                && body[passage.start..example.end].chars().take(401).count() <= 400
+        })
+    {
+        spans.clear();
+    }
+    let example_count = spans.len();
+    if terms.contains("wcag") && !passages.is_empty() {
+        spans.extend(reference::wcag_criterion_excerpt(&page.url, body));
+    }
+    for passage in passages {
+        if spans.len() == 3 {
+            break;
+        }
+        if !spans
+            .iter()
+            .any(|span| passage.start < span.end && span.start < passage.end)
+        {
+            spans.push(passage);
+        }
+    }
     if spans.is_empty() {
         return Ok(Outcome::Gap(
             json!({"url":page.url,"reason":"no_relevant_passage"}),
@@ -852,7 +893,8 @@ fn source_outcome(
     let source = store::save_snapshot(db, body, &metadata)?;
     let excerpts = spans
         .into_iter()
-        .map(|span| {
+        .enumerate()
+        .map(|(index, span)| {
             let mut excerpt = json!({
                 "source_id":source.id,"sha256":source.sha256,"citation_url":page.url,
                 "title":wire_slice(&reading.title, 180, 240),"text_span":&body[span.clone()],
@@ -860,6 +902,9 @@ fn source_outcome(
             });
             if let Some(location) = store::pdf_location(&metadata, span) {
                 excerpt["pdf_location"] = location;
+            }
+            if index < example_count {
+                excerpt["matches_example"] = json!(true);
             }
             excerpt
         })
@@ -1026,10 +1071,15 @@ impl Checkpoint {
         let compact = self.request.compact_evidence
             && self.request.urls.is_none()
             && candidates.iter().any(|candidate| candidate.2);
-        candidates.sort_by_key(|&(coverage, rank, official, ..)| {
+        candidates.sort_by_key(|&(coverage, rank, official, _, _, excerpts)| {
+            let matched_example = official
+                && excerpts
+                    .iter()
+                    .any(|excerpt| excerpt["matches_example"] == true);
             (
                 Some(rank) != preferred,
                 compact && !official,
+                !matched_example,
                 coverage,
                 rank,
             )
@@ -1246,7 +1296,7 @@ mod tests {
             (save(paragraphs, false), true),
         ] {
             let reading = content::read(&page).await?;
-            let outcome = source_outcome(&db, &terms, &url, Ok((page, reading)))?;
+            let outcome = source_outcome(&db, &terms, query, &url, Ok((page, reading)))?;
             assert_eq!(outcome.covers_lookup(&clauses), covered);
         }
         let engine = Engine::new(dir.path().to_owned());
@@ -1609,6 +1659,10 @@ mod tests {
             discovery_query(r#"site:example.org "C API""#),
             r#"site:example.org "C API""#
         );
+        assert_eq!(
+            discovery_query("WCAG 2.2 的 1.4.4 Resize Text？"),
+            "WCAG 2.2 1.4.4 Resize Text"
+        );
         let dir = tempfile::tempdir()?;
         let engine = Engine::new(dir.path().to_owned());
         let mut db = store::open(dir.path())?;
@@ -1650,7 +1704,13 @@ mod tests {
         let reading = content::read(&first_page).await?;
         let tx = db.transaction()?;
         let terms = search::terms(&checkpoint.request.query);
-        let first = source_outcome(&tx, &terms, &url, Ok((first_page, reading)))?;
+        let first = source_outcome(
+            &tx,
+            &terms,
+            &checkpoint.request.query,
+            &url,
+            Ok((first_page, reading)),
+        )?;
         checkpoint.discovery.as_mut().unwrap().results[0] = Some(first);
         assert!(persist(&tx, &job, &checkpoint)?);
         tx.commit()?;
@@ -1681,7 +1741,13 @@ mod tests {
         let page = page("A Cargo workspace can also configure shared dependencies.");
         let reading = content::read(&page).await?;
         let tx = db.transaction()?;
-        let late = source_outcome(&tx, &terms, &url, Ok((page, reading)))?;
+        let late = source_outcome(
+            &tx,
+            &terms,
+            &checkpoint.request.query,
+            &url,
+            Ok((page, reading)),
+        )?;
         let Outcome::Evidence { excerpts, .. } = &late else {
             panic!("expected evidence");
         };

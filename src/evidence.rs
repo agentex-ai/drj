@@ -531,6 +531,127 @@ pub fn passages(
     qualified_passages(body, terms, values, &[], limit)
 }
 
+pub(super) fn exact_call_examples(body: &str, query: &str) -> Vec<Range<usize>> {
+    let identifier = |ch: char| ch.is_ascii_alphanumeric() || "._$".contains(ch);
+    let names = query.split(|ch| !identifier(ch));
+    let Some(name) = names.clone().find(|word| {
+        word.contains('.')
+            && word.split('.').all(|part| {
+                part.starts_with(|ch: char| ch.is_ascii_alphabetic() || "_$".contains(ch))
+            })
+    }) else {
+        return Vec::new();
+    };
+    let member = name.rsplit('.').next().unwrap();
+    let quoted = [('\'', '\''), ('"', '"'), ('“', '”')]
+        .into_iter()
+        .find_map(|(open, close)| {
+            let content = query.split_once(open)?.1.split_once(close)?.0;
+            (!content.contains('\\')).then_some(vec![(true, content)])
+        });
+    let mut targets = [name, member]
+        .into_iter()
+        .filter(|name| names.clone().any(|word| word == *name))
+        .filter_map(|name| {
+            let args = call_arguments(query, name).or_else(|| quoted.clone())?;
+            Some((name, args, None::<(u8, Range<usize>)>))
+        })
+        .collect::<Vec<_>>();
+    if targets.is_empty() {
+        return Vec::new();
+    }
+
+    // ponytail: handle single-line calls with scalar arguments in Markdown code
+    // fences. Keep the normal ranker for expressions and multiline examples.
+    let mut fence = None;
+    let mut preceding_comment = None;
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        let text = line.trim();
+        let start = offset + line.len() - line.trim_start().len();
+        offset += line.len();
+        let previous = preceding_comment.take();
+        if let Some(mark @ ('\x60' | '~')) = text.chars().next() {
+            let tail = text.trim_start_matches(mark);
+            let count = text.len() - tail.len();
+            if count >= 3 && fence.is_none() {
+                fence = Some((mark, count));
+                continue;
+            }
+            if fence.is_some_and(|(open, width)| mark == open && count >= width) && tail.is_empty()
+            {
+                fence = None;
+                continue;
+            }
+        }
+        if fence.is_none() || text.len() > 400 {
+            continue;
+        }
+        if text.starts_with("//") {
+            preceding_comment = Some(start);
+            continue;
+        }
+        let (code, comment) = text.split_once("//").unwrap_or((text, ""));
+        let previous = previous.filter(|&p| start + text.len() - p <= 400);
+        let (quality, position) = if !comment.trim().is_empty() {
+            (2, start)
+        } else if let Some(position) = previous {
+            (1, position)
+        } else {
+            (0, start)
+        };
+        for (name, args, matched) in &mut targets {
+            if matched.as_ref().is_none_or(|(best, _)| quality > *best)
+                && call_arguments(code, name).as_ref() == Some(args)
+            {
+                *matched = Some((quality, position..start + text.len()));
+            }
+        }
+        if targets
+            .iter()
+            .all(|(_, _, matched)| matched.as_ref().is_some_and(|(quality, _)| *quality == 2))
+        {
+            break;
+        }
+    }
+    let mut examples = targets
+        .into_iter()
+        .filter_map(|(_, _, matched)| matched.map(|(_, span)| span))
+        .collect::<Vec<_>>();
+    examples.dedup();
+    examples
+}
+
+fn call_arguments<'a>(text: &'a str, name: &str) -> Option<Vec<(bool, &'a str)>> {
+    text.match_indices(name).find_map(|(start, _)| {
+        if text[..start]
+            .ends_with(|ch: char| ch.is_alphanumeric() && ch.is_ascii() || "._$".contains(ch))
+        {
+            return None;
+        }
+        let arguments = text[start + name.len()..]
+            .trim_start()
+            .strip_prefix('(')?
+            .split_once(')')?
+            .0;
+        arguments
+            .split(',')
+            .map(|arg| {
+                let arg = arg.trim();
+                if let Some(quote @ ('\'' | '"')) = arg.chars().next() {
+                    let value = arg.strip_prefix(quote)?.strip_suffix(quote)?;
+                    return (!value.contains([quote, '\\'])).then_some((true, value));
+                }
+                (!arg.is_empty()
+                    && arg
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || "+-._$".contains(ch)))
+                .then_some((false, arg))
+            })
+            .collect()
+    })
+}
+
 fn qualified_passages(
     body: &str,
     terms: &HashSet<String>,
@@ -901,6 +1022,45 @@ mod tests {
             passage_terms("See [renewal](https://example.com/a\\(x\\)/period) now"),
             search::terms("See renewal now")
         );
+    }
+
+    #[test]
+    fn exact_examples_preserve_requested_calls_and_their_comments() {
+        let body = [
+            "JavaScript prose Object.is(+0, -0); // not an example",
+            "\x60\x60\x60js",
+            "helper.Object.is(+0, -0); // unrelated receiver",
+            "Object.is(0, -0); // different spelling",
+            "Object.is(+0, -0);",
+            "Object.is(+0, -0); // false",
+            "// Number.isNaN('NaN'); // true",
+            "Number.isNaN(NaN); // true",
+            "  Number.isNaN(\"NaN\"); // false",
+            "isNaN('NaN'); // true",
+            "  // Array.prototype is an array.",
+            "  Array.isArray(Array.prototype);",
+            "\x60\x60\x60",
+        ]
+        .join("\n");
+        let quoted = |query| {
+            exact_call_examples(&body, query)
+                .into_iter()
+                .map(|span| &body[span])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            quoted("对于字符串 'NaN'，Number.isNaN 和全局 isNaN 各返回什么？"),
+            ["Number.isNaN(\"NaN\"); // false", "isNaN('NaN'); // true"]
+        );
+        assert_eq!(
+            quoted("Object.is(+0, -0) 返回什么？"),
+            ["Object.is(+0, -0); // false"]
+        );
+        assert_eq!(
+            quoted("Array.isArray(Array.prototype) 返回什么？"),
+            ["// Array.prototype is an array.\n  Array.isArray(Array.prototype);"]
+        );
+        assert!(quoted("Object.is 是什么？").is_empty());
     }
 
     #[test]

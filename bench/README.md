@@ -2,7 +2,7 @@
 
 语料覆盖 48 条中英文搜索、24 个阅读 URL、3 个允许练习采集的站点和 12 道证据题。搜索以可核对的官方链接为种子真值，阅读以正文片段和干扰片段为真值。爬取覆盖率以事先选定的目标页面为分母。样本和真值位于 [cases.json](cases.json)。
 
-[v0.29.4 三栏重点评分柱状图](../docs/assets/bench/v0.29.4-benchmark-scores.png)
+[重点评分图（中文）](../docs/assets/bench/benchmark-scores.png) · [English chart](../docs/assets/bench/benchmark-scores.en.png) · [v0.29.4 发布版图表](../docs/assets/bench/v0.29.4-benchmark-scores.png)
 
 v0.29.4 的主表汇总了公网主集、官方文档搜索、扩展阅读、固定 HTML 和 PDF 的 520 条记录。主集搜索 nDCG@10 为 76.8%，DDGS 为 47.3%。主集阅读的片段召回均为 100%，DRJ 与 Crawl4AI 的噪声率分别为 4.2% 和 58.3%。官方文档集 Recall@10 分别为 95.8% 和 45.8%。 [首页评分对照](../README.md#公开评测)
 
@@ -10,7 +10,9 @@ v0.29.4 的主表汇总了公网主集、官方文档搜索、扩展阅读、固
 
 24 页扩展阅读复测中，DRJ 的片段召回为 91.7%，Crawl4AI 为 72.9%。噪声率分别为 15.0% 和 85.0%。两篇维基百科的四个参考片段均由 DRJ 找回。双方均返回正文的 23 页中，Markdown 估算 P50 Token 分别为 4,776 和 5,498，P95 为 6,296 和 7,590。GNU GPL 页在两款工具上均超时。首轮发生 DNS 和浏览器连接失败，表格使用连接恢复后的全量复测结果。
 
-130 页固定 HTML 上，DRJ 与 Crawl4AI 的正文 F1 分别为 89.1% 和 78.3%，正文召回分别为 97.5% 和 98.7%。5 份 PDF 的正文片段召回均为 100%，DRJ 与 pypdf 的 P95 分别为 427 毫秒和 9,519 毫秒。两道 PDF 研究题的页码召回在自动与指定 PDF 模式下分别为 0% 和 100%。
+当前代码用发布评测的同一份 Mozilla 归档重跑了 130 页固定 HTML，输入和参考正文的逐页哈希均一致。页面外层主要增加链接时，DRJ 可以选择保留大部分正文的内层容器。相比 v0.29.4 发布结果，DRJ 正文精确率从 84.8% 升至 86.6%，召回均约 97.5%，F1 从 89.1% 升至 90.4%。11 页的评分发生变化，11 页的 F1 均提高。其中 iab-1 的正文召回从 97.70% 小幅降至 97.60%。 [运行记录](data/readability/run.json) · [逐页结果](data/readability/samples.jsonl) · [汇总 CSV](data/readability/summary.csv)
+
+发布评测的 5 份 PDF 均达到 100% 正文片段召回，DRJ 与 pypdf 的 P95 分别为 427 毫秒和 9,519 毫秒。两道 PDF 研究题的页码召回在自动与指定 PDF 模式下分别为 0% 和 100%。
 
 Mocon 安装包通过单句请求、PDF 页码与引文核验、授权浏览器回退。
 
@@ -216,7 +218,7 @@ curl.exe -fL https://codeload.github.com/mozilla/readability/zip/ab4027a8b376697
 
 ```powershell
 & ./target/bench-venv/Scripts/python.exe -m pip install matplotlib==3.10.8 markdown-it-py==4.3.0
-& ./target/bench-venv/Scripts/python.exe bench/plot_scores.py README.md target/bench-run/benchmark-scores.png --version v0.29.4
-& ./target/bench-venv/Scripts/python.exe bench/plot_scores.py README.en.md target/bench-run/benchmark-scores.en.png --version v0.29.4
+& ./target/bench-venv/Scripts/python.exe bench/plot_scores.py README.md docs/assets/bench/benchmark-scores.png --version v0.29.4
+& ./target/bench-venv/Scripts/python.exe bench/plot_scores.py README.en.md docs/assets/bench/benchmark-scores.en.png --version v0.29.4
 & ./target/bench-venv/Scripts/python.exe bench/plot.py target/bench-run/summary.csv target/bench-run/scorecard.png --version v0.29.4
 ```

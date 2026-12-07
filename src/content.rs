@@ -545,7 +545,7 @@ fn readable_root(body: ElementRef<'_>) -> ElementRef<'_> {
             }
             let explicit = matches!(tag, "main" | "article") || el.attr("role") == Some("main");
             if stats.text > 0
-                && (explicit || matches!(el.attr("id"), Some("content" | "main-content")))
+                && (explicit || matches!(el.attr("id"), Some("content" | "main-content" | "main")))
             {
                 landmarks.push((el, explicit, stats.text, stats.linked));
             }
@@ -593,14 +593,26 @@ fn readable_root(body: ElementRef<'_>) -> ElementRef<'_> {
     // Require broad prose coverage so a dense example keeps its surrounding context.
     let best = best.filter(|&(_, prose, _)| prose * 3 >= (total.text - total.linked) * 2);
     let landmark = landmarks
-        .into_iter()
+        .iter()
+        .copied()
         .rev()
         .filter(|&(_, explicit, text, _)| explicit || text * 3 >= total.text)
         .max_by_key(|&(_, _, text, linked)| text - linked / 3);
     if let Some((node, _, text, linked)) = landmark
         && (best.is_none() || text - linked >= 80 && linked * 2 <= text)
     {
-        return node;
+        // ponytail: prefer a nested landmark when it retains the prose and
+        // the omitted siblings are mostly links. Keep the outer landmark otherwise.
+        return landmarks
+            .into_iter()
+            .filter(|&(inner, _, inner_text, inner_linked)| {
+                inner_text < text
+                    && (inner_text - inner_linked) * 3 >= (text - linked) * 2
+                    && inner.ancestors().any(|parent| parent.id() == node.id())
+                    && (linked - inner_linked) * 2 >= text - inner_text
+            })
+            .max_by_key(|&(_, _, inner_text, inner_linked)| inner_text - inner_linked)
+            .map_or(node, |(inner, _, _, _)| inner);
     }
     best.map_or(body, |(_, _, node)| node)
 }
@@ -608,6 +620,30 @@ fn readable_root(body: ElementRef<'_>) -> ElementRef<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_main_omits_link_menus_but_keeps_neighboring_prose() -> Result<()> {
+        let url = Url::parse("https://example.org/manual")?;
+        let text = "The main text describes what the service does and how to configure it. ";
+        let main = format!(
+            "<div id='main'><h1>Reference</h1><p>{}</p></div>",
+            text.repeat(5)
+        );
+        let menu =
+            "<div><a href='/directory'>Browse the related documents in the directory</a></div>";
+        let page = |aside: &str| format!("<div id='content'>{aside}{main}</div>");
+        let article_with_menu = article(&page(&menu.repeat(5)), &url)?;
+        assert!(article_with_menu.body.contains(text.trim()));
+        assert!(
+            !article_with_menu
+                .body
+                .contains("Browse the related documents")
+        );
+        let intro = "This introduction defines the operating conditions before configuration.";
+        let article_with_intro = article(&page(&format!("<p>{intro}</p>")), &url)?;
+        assert!(article_with_intro.body.contains(intro));
+        Ok(())
+    }
 
     #[test]
     fn removes_language_and_section_menus_inside_main() -> Result<()> {

@@ -1,0 +1,13 @@
+{
+  "suite": "Mozilla Readability",
+  "archive_sha256": "f91549cf0ea9910dac85d08c9929c16c501d737a458fff3c609e1356a95a0e82",
+  "upstream_revision": "ab4027a8b37669745016869a37a504727992b2ba",
+  "samples": 260,
+  "network": "disabled",
+  "benchmark_binary_sha256": "c676b0374eb77a242a93c552962b29b2e1d87af572ffe9f681b4a110c5b03261",
+  "dependencies": {
+    "crawl4ai": "0.9.6",
+    "lxml": "6.2.1",
+    "markdown-it-py": "4.3.0"
+  }
+}

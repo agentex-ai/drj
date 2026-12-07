@@ -94,9 +94,9 @@ PDF 摘录带页码。爬取可凭任务编号续跑，也可与上次采集结�
 
 ## 公开评测
 
-v0.29.4 在 Windows x64 上记录 520 条结果。各组加粗显示较优的成绩，持平值保留普通字体。搜索使用 DDGS 9.16.1（Yahoo），网页使用 Crawl4AI 0.9.6，PDF 使用 pypdf 7.2.0。 [语料、评测报告与复现](bench/README.md)
+v0.29.4 发布评测在 Windows x64 上记录了 520 条结果。固定 HTML 分项采用当前代码在原有 130 页语料上的复测。各组加粗显示较优的成绩。搜索使用 DDGS 9.16.1（Yahoo），网页使用 Crawl4AI 0.9.6，PDF 使用 pypdf 7.2.0。 [语料、评测报告与复现](bench/README.md)
 
-[![DRJ v0.29.4 重点测评，三栏朱红与灰色纵向柱状图](docs/assets/bench/v0.29.4-benchmark-scores.png)](docs/assets/bench/v0.29.4-benchmark-scores.png)
+[![DRJ 评测重点，包括 130 页固定 HTML 的正文复测](docs/assets/bench/benchmark-scores.png)](docs/assets/bench/benchmark-scores.png)
 
 ### 搜索
 
@@ -125,16 +125,18 @@ v0.29.4 在 Windows x64 上记录 520 条结果。各组加粗显示较优的成
 
 扩展集覆盖 9 种语言。默认工具端模型调用为 0。上下文 Token 使用 `o200k_base` 估算两款工具均返回正文的配对页，统计范围为 Markdown 正文。Agent 会话总用量以宿主模型记录为准。
 
-### 固定 HTML 正文提取（130 页）
+### 固定 HTML 正文复测（130 页）
 
 | 指标 | DRJ | Crawl4AI |
 |---|---:|---:|
 | 可用率 | 98.5% | **100.0%** |
-| 正文精确率 | **84.8%** | 70.5% |
+| 正文精确率 | **86.6%** | 70.5% |
 | 正文召回 | 97.5% | **98.7%** |
-| 正文 F1 | **89.1%** | 78.3% |
-| P50 毫秒 | **22.74** | 48.53 |
-| P95 毫秒 | 288.86 | **211.29** |
+| 正文 F1 | **90.4%** | 78.3% |
+| P50 毫秒 | **19.90** | 51.54 |
+| P95 毫秒 | 273.62 | **226.06** |
+
+两款工具在 Windows x64 上读取同一份 Mozilla Readability HTML 归档。按每页评分，再对 130 页取平均。 [评测配置](bench/data/readability/run.json) · [逐页结果](bench/data/readability/samples.jsonl)
 
 ### 爬取（3 站）
 

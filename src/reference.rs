@@ -1,14 +1,14 @@
 use crate::{
     content, net,
     search::{self, Hit},
-    store,
+    store, wire_slice,
 };
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashSet, path::Path, time::Duration};
+use std::{collections::HashSet, ops::Range, path::Path, time::Duration};
 use url::Url;
 
 #[derive(Deserialize, Serialize)]
@@ -124,8 +124,21 @@ pub fn request(query: &str, language: &str, region: &str) -> Result<Option<(&'st
                     && b.len() >= 2
             })
     });
+    let javascript_topic = has("javascript")
+        .then(|| {
+            query
+                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'))
+                .find(|word| {
+                    word.contains('.')
+                        && word.split('.').all(|part| {
+                            part.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+                        })
+                })
+                .or_else(|| has("fetch").then_some("Window.fetch"))
+        })
+        .flatten();
     let host = match () {
-        _ if has("mdn") || headers.is_some() => {
+        _ if has("mdn") || headers.is_some() || javascript_topic.is_some() => {
             let locale = match (language, region) {
                 ("zh", "tw" | "hk") => "zh-TW",
                 ("zh", _) => "zh-CN",
@@ -145,7 +158,10 @@ pub fn request(query: &str, language: &str, region: &str) -> Result<Option<(&'st
                 .join(" ");
             let url = Url::parse_with_params(
                 "https://developer.mozilla.org/api/v1/search",
-                &[("q", headers.unwrap_or(&topic)), ("locale", locale)],
+                &[
+                    ("q", headers.or(javascript_topic).unwrap_or(&topic)),
+                    ("locale", locale),
+                ],
             )?;
             return Ok(Some(("mdn_docs", url)));
         }
@@ -174,14 +190,29 @@ pub fn request(query: &str, language: &str, region: &str) -> Result<Option<(&'st
                 "https://www.postgresql.org/docs/current/index.html"
             },
         ),
-        _ if has("wcag") => (
-            "wcag_docs",
-            if language == "zh" || has("translation") || has("translations") {
-                "https://www.w3.org/WAI/standards-guidelines/wcag/translations/"
-            } else {
-                "https://www.w3.org/WAI/standards-guidelines/wcag/"
-            },
-        ),
+        _ if has("wcag") => {
+            let translations = ["translation", "translations", "中文", "翻译", "译本"]
+                .into_iter()
+                .any(has);
+            match (wcag_version(query), translations) {
+                (Some("2.2"), false) => (
+                    "wcag_criteria_docs",
+                    "https://www.w3.org/WAI/WCAG22/Understanding/",
+                ),
+                (Some("2.1"), false) => (
+                    "wcag_criteria_docs",
+                    "https://www.w3.org/WAI/WCAG21/Understanding/",
+                ),
+                _ if language == "zh" || translations => (
+                    "wcag_docs",
+                    "https://www.w3.org/WAI/standards-guidelines/wcag/translations/",
+                ),
+                _ => (
+                    "wcag_docs",
+                    "https://www.w3.org/WAI/standards-guidelines/wcag/",
+                ),
+            }
+        }
         _ if has("python") => (
             "python_docs",
             if language == "zh" {
@@ -225,6 +256,35 @@ pub fn request(query: &str, language: &str, region: &str) -> Result<Option<(&'st
         _ => return Ok(None),
     };
     Ok(Some((host.0, Url::parse(host.1)?)))
+}
+
+fn wcag_version(query: &str) -> Option<&'static str> {
+    ["2.0", "2.1", "2.2"].into_iter().find(|version| {
+        query.match_indices(version).any(|(i, matched)| {
+            !query[..i].ends_with(|c: char| c == '.' || c.is_ascii_digit())
+                && !query[i + matched.len()..].starts_with(|c: char| c.is_ascii_digit())
+        })
+    })
+}
+
+pub(super) fn wcag_criterion_excerpt(url: &Url, body: &str) -> Option<Range<usize>> {
+    if url.host_str() != Some("www.w3.org")
+        || !["/WAI/WCAG21/Understanding/", "/WAI/WCAG22/Understanding/"]
+            .iter()
+            .any(|prefix| url.path().starts_with(prefix))
+    {
+        return None;
+    }
+    // ponytail: use the criterion heading emitted by W3C's Understanding pages.
+    // Other layouts keep the regular passage ranker.
+    let (_, section) = body.split_once("\n## Success Criterion (SC)\n")?;
+    let text = section
+        .split_once("\n## ")
+        .map_or(section, |(criterion, _)| criterion)
+        .trim();
+    let excerpt = wire_slice(text, 800, 1_150).trim_end();
+    let start = body.len() - section.len() + (section.len() - section.trim_start().len());
+    (!excerpt.is_empty()).then_some(start..start + excerpt.len())
 }
 
 fn http_fields(query: &str) -> impl Iterator<Item = &str> {
@@ -335,6 +395,20 @@ mod tests {
                 r#"<main><a href="/Translations/WCAG22-zh/">WCAG 2.2 中文</a><a href="/Translations/WCAG21-zh/">WCAG 2.1 中文</a></main>"#,
                 "/Translations/WCAG21-zh/",
             ),
+            (
+                "WCAG 2.2 Resize Text 条款要求是什么？",
+                "zh",
+                "wcag_criteria_docs",
+                r#"<main><ul><li><a href="non-text-contrast"><span>1.4.11 </span>Non-text Contrast</a></li><li><a href="resize-text"><span>1.4.4 </span>Resize Text</a></li><li><a href="https://example.org/resize-text">Resize Text</a></li></ul></main>"#,
+                "/WAI/WCAG22/Understanding/resize-text",
+            ),
+            (
+                "WCAG 2.1 1.4.10 要求是什么？",
+                "zh",
+                "wcag_criteria_docs",
+                r#"<main><ul><li><a href="orientation"><span>1.3.4 </span>Orientation</a></li><li><a href="reflow"><span>1.4.10 </span>Reflow</a></li></ul></main>"#,
+                "/WAI/WCAG21/Understanding/reflow",
+            ),
         ] {
             let (selected, url) = request(query, language, "us")?.unwrap();
             assert_eq!(selected, provider);
@@ -368,6 +442,19 @@ mod tests {
                 "{query}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn wcag_criterion_excerpt_keeps_original_text_and_offsets() -> Result<()> {
+        let url = net::web_url("https://www.w3.org/WAI/WCAG22/Understanding/resize-text")?;
+        let other = net::web_url("https://example.com/WAI/WCAG22/Understanding/resize-text")?;
+        let body = "# Resize Text\n\n## Success Criterion (SC)\n\n200 percent without loss.\n\n## Intent\nText.";
+        assert_eq!(
+            wcag_criterion_excerpt(&url, body).map(|span| &body[span]),
+            Some("200 percent without loss.")
+        );
+        assert!(wcag_criterion_excerpt(&other, body).is_none());
         Ok(())
     }
 
@@ -460,6 +547,18 @@ mod tests {
 
     #[test]
     fn official_catalog_keeps_localized_links_and_filters_other_origins() -> Result<()> {
+        let (provider, url) = request(
+            "对于字符串 'NaN'，JavaScript Number.isNaN 和全局 isNaN 各返回什么？",
+            "zh",
+            "cn",
+        )?
+        .unwrap();
+        assert_eq!(provider, "mdn_docs");
+        assert!(
+            url.query_pairs()
+                .any(|(key, value)| key == "q" && value == "Number.isNaN")
+        );
+        assert!(request("JavaScript 语言发展史", "zh", "cn")?.is_none());
         let (provider, url) = request("MDN Fetch API 中文文档", "zh", "cn")?.unwrap();
         assert_eq!(provider, "mdn_docs");
         assert!(
@@ -656,6 +755,7 @@ pub fn hits(provider: &str, page: &net::Page) -> Option<Vec<Hit>> {
         "cargo_docs" => "main a[href]",
         "rust_docs" => "ul.all-items a[href]",
         "git_docs" | "sqlite_docs" => "a[href]",
+        "wcag_criteria_docs" => "main li a[href]",
         "github_actions_docs" | "docker_compose_docs" | "wcag_docs" => "main a[href]",
         "whatwg_html_docs" => ".toc a[href]",
         "whatwg_url_docs" => "h1",
@@ -695,6 +795,11 @@ pub fn hits(provider: &str, page: &net::Page) -> Option<Vec<Hit>> {
                     "wcag_docs" => {
                         path.starts_with("/Translations/WCAG2") || path.starts_with("/TR/WCAG2")
                     }
+                    "wcag_criteria_docs" => {
+                        path.strip_prefix(page.url.path()).is_some_and(|criterion| {
+                            !criterion.is_empty() && !criterion.contains('/')
+                        }) && url.fragment().is_none()
+                    }
                     _ => path.ends_with(".html"),
                 };
                 (in_catalog && url.origin() == origin && url != page.url && !title.is_empty())
@@ -713,13 +818,8 @@ pub fn rank(provider: &str, query: &str, hits: Vec<Hit>) -> Vec<Hit> {
             .collect();
     }
     if provider == "wcag_docs" {
-        let version = ["2.0", "2.1", "2.2"].into_iter().find(|version| {
-            query.match_indices(version).any(|(i, matched)| {
-                !query[..i].ends_with(|c: char| c == '.' || c.is_ascii_digit())
-                    && !query[i + matched.len()..].starts_with(|c: char| c.is_ascii_digit())
-            })
-        });
-        let standard = version.map(|version| format!("WCAG{}", version.replace('.', "")));
+        let standard =
+            wcag_version(query).map(|version| format!("WCAG{}", version.replace('.', "")));
         let mut hits = hits
             .into_iter()
             .filter(|(url, _, _)| {
@@ -739,6 +839,35 @@ pub fn rank(provider: &str, query: &str, hits: Vec<Hit>) -> Vec<Hit> {
         });
         hits.truncate(10);
         return hits;
+    }
+    if provider == "wcag_criteria_docs" {
+        let words = search::terms(query);
+        let query_terms = query.split(|ch: char| !(ch.is_ascii_digit() || ch == '.'));
+        let query_phrase = format!(" {} ", search::title_key(query));
+        let mut ranked = hits
+            .into_iter()
+            .filter_map(|hit| {
+                // ponytail: match numbered English labels in the W3C catalog. A localized
+                // index can supply aliases if criterion titles need other languages.
+                let (number, title) = hit.1.split_once(' ')?;
+                if number.bytes().filter(|&byte| byte == b'.').count() != 2
+                    || !number
+                        .bytes()
+                        .all(|byte| byte == b'.' || byte.is_ascii_digit())
+                {
+                    return None;
+                }
+                let exact = query_terms
+                    .clone()
+                    .any(|term| term.trim_matches('.') == number);
+                let phrase = query_phrase.contains(&format!(" {} ", search::title_key(title)));
+                let overlap = search::terms(title).intersection(&words).count();
+                (exact || phrase || overlap >= 2)
+                    .then_some((std::cmp::Reverse((exact, phrase, overlap)), hit))
+            })
+            .collect::<Vec<_>>();
+        ranked.sort_by_key(|item| item.0);
+        return ranked.into_iter().take(10).map(|(_, hit)| hit).collect();
     }
     let mut topic = search::terms(query);
     let rust_symbols = query

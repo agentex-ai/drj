@@ -96,9 +96,9 @@ Hosts can also grant access to independent search, browser, content extraction, 
 
 ## Public benchmarks
 
-v0.29.4 recorded 520 results on Windows x64. Bold marks the stronger value within each comparison. Equal values use regular type. The baselines are DDGS 9.16.1 (Yahoo), Crawl4AI 0.9.6 and pypdf 7.2.0. [Datasets, benchmark reports and reproduction](bench/README.md)
+v0.29.4 recorded 520 results on Windows x64. The fixed HTML section uses a rerun of the current reader on the same 130 pages. Bold marks the stronger value within each comparison. The baselines are DDGS 9.16.1 (Yahoo), Crawl4AI 0.9.6 and pypdf 7.2.0. [Datasets, benchmark reports and reproduction](bench/README.md)
 
-[![DRJ v0.29.4 benchmark highlights for search, reading, crawling, PDF extraction, and research](docs/assets/bench/v0.29.4-benchmark-scores.en.png)](docs/assets/bench/v0.29.4-benchmark-scores.en.png)
+[![DRJ benchmark highlights, including the fixed HTML extraction rerun on 130 pages](docs/assets/bench/benchmark-scores.en.png)](docs/assets/bench/benchmark-scores.en.png)
 
 ### Search
 
@@ -127,16 +127,18 @@ v0.29.4 recorded 520 results on Windows x64. Bold marks the stronger value withi
 
 The expanded suite covers nine languages. Default benchmark runs make zero model calls from the tools. Context tokens are estimated with `o200k_base` on paired pages with Markdown from both tools. The host model records total Agent session usage.
 
-### Fixed HTML extraction (130 pages)
+### Fixed HTML extraction rerun (130 pages)
 
 | Metric | DRJ | Crawl4AI |
 |---|---:|---:|
 | Availability | 98.5% | **100.0%** |
-| Main-text precision | **84.8%** | 70.5% |
+| Main-text precision | **86.6%** | 70.5% |
 | Main-text recall | 97.5% | **98.7%** |
-| Main-text F1 | **89.1%** | 78.3% |
-| P50 ms | **22.74** | 48.53 |
-| P95 ms | 288.86 | **211.29** |
+| Main-text F1 | **90.4%** | 78.3% |
+| P50 ms | **19.90** | 51.54 |
+| P95 ms | 273.62 | **226.06** |
+
+Both tools read the same Mozilla Readability HTML archive on Windows x64. Metrics are scored per page and averaged over all 130 pages. [Run configuration](bench/data/readability/run.json) · [Per-page results](bench/data/readability/samples.jsonl)
 
 ### Crawling (3 sites)
 
