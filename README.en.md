@@ -96,7 +96,7 @@ Hosts can also grant access to independent search, browser, content extraction, 
 
 ## Public benchmarks
 
-v0.29.4 recorded 520 results on Windows x64. The fixed HTML section uses a rerun of the current reader on the same 130 pages. Bold marks the stronger value within each comparison. The baselines are DDGS 9.16.1 (Yahoo), Crawl4AI 0.9.6 and pypdf 7.2.0. [Datasets, benchmark reports and reproduction](bench/README.md)
+v0.29.4 recorded 520 results on Windows x64. The fixed HTML section uses a rerun of the v0.29.5 extraction logic on the same 130 pages. Bold marks the stronger value within each comparison. The baselines are DDGS 9.16.1 (Yahoo), Crawl4AI 0.9.6 and pypdf 7.2.0. [Datasets, benchmark reports and reproduction](bench/README.md)
 
 [![DRJ benchmark highlights, including the fixed HTML extraction rerun on 130 pages](docs/assets/bench/benchmark-scores.en.png)](docs/assets/bench/benchmark-scores.en.png)
 

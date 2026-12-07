@@ -94,7 +94,7 @@ PDF 摘录带页码。爬取可凭任务编号续跑，也可与上次采集结�
 
 ## 公开评测
 
-v0.29.4 发布评测在 Windows x64 上记录了 520 条结果。固定 HTML 分项采用当前代码在原有 130 页语料上的复测。各组加粗显示较优的成绩。搜索使用 DDGS 9.16.1（Yahoo），网页使用 Crawl4AI 0.9.6，PDF 使用 pypdf 7.2.0。 [语料、评测报告与复现](bench/README.md)
+v0.29.4 发布评测在 Windows x64 上记录了 520 条结果。固定 HTML 分项采用 v0.29.5 的提取逻辑在原有 130 页语料上的复测。各组加粗显示较优的成绩。搜索使用 DDGS 9.16.1（Yahoo），网页使用 Crawl4AI 0.9.6，PDF 使用 pypdf 7.2.0。 [语料、评测报告与复现](bench/README.md)
 
 [![DRJ 评测重点，包括 130 页固定 HTML 的正文复测](docs/assets/bench/benchmark-scores.png)](docs/assets/bench/benchmark-scores.png)
 
