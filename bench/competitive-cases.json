@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "corpus": {
+    "web": "bench/cases.json",
+    "pdf": "bench/pdf-cases.json",
+    "readability": "bench/data/readability/run.json"
+  },
+  "comparators": [
+    {
+      "id": "crawl4ai",
+      "version": "0.9.6",
+      "scope": ["read", "crawl"],
+      "status": "measured",
+      "metrics": ["availability", "p50_ms", "p95_ms", "passage_recall", "noise_rate", "coverage", "duplicate_rate"]
+    },
+    {
+      "id": "pypdf",
+      "version": "7.2.0",
+      "scope": ["pdf_read"],
+      "status": "measured",
+      "metrics": ["availability", "p50_ms", "p95_ms", "passage_recall"]
+    },
+    {
+      "id": "playwright",
+      "version": "host-installed",
+      "scope": ["browser_engine"],
+      "status": "integration_fixture",
+      "metrics": ["navigation", "snapshot", "screenshot"]
+    },
+    {
+      "id": "filens",
+      "version": "0.5.8",
+      "scope": ["pdf_text", "pdf_ocr", "pdf_layout"],
+      "status": "reference_only",
+      "metrics": ["text_recall", "page_recall", "ocr_completeness", "layout_coordinates"]
+    }
+  ]
+}

@@ -43,6 +43,7 @@ pub struct ResearchArgs {
     max_sources: Option<usize>,
     urls: Option<Vec<String>>,
     source_domain: Option<String>,
+    browser_target_id: Option<String>,
     timeout_ms: Option<u64>,
     #[serde(default)]
     exhaustive: bool,
@@ -62,6 +63,8 @@ struct Request {
     timeout_ms: Option<u64>,
     #[serde(default)]
     source_domain: Option<String>,
+    #[serde(default)]
+    browser_target_id: Option<String>,
     #[serde(default)]
     compact_evidence: bool,
 }
@@ -267,7 +270,7 @@ impl Engine {
         checkpoint: &mut Checkpoint,
         deadline: Instant,
         allow_early: bool,
-        read: impl Fn(Url, Option<String>) -> F,
+        read: impl Fn(Url, Option<String>, Option<String>) -> F,
     ) -> Result<Option<&'static str>>
     where
         F: Future<Output = Result<(net::Page, content::Reading)>> + Send + 'static,
@@ -316,7 +319,11 @@ impl Engine {
                 let Some((rank, requested)) = pending.next() else {
                     break;
                 };
-                let result = read(requested.clone(), checkpoint.request.source_domain.clone());
+                let result = read(
+                    requested.clone(),
+                    checkpoint.request.source_domain.clone(),
+                    checkpoint.request.browser_target_id.clone(),
+                );
                 tasks.spawn(health::inherit(host::inherit(async move {
                     let started = Instant::now();
                     (rank, requested, result.await, started)
@@ -485,9 +492,20 @@ impl Engine {
     }
 }
 
-async fn read_source(url: Url, domain: Option<String>) -> Result<(net::Page, content::Reading)> {
-    let mut page = net::fetch_research(url, domain.as_deref()).await?;
-    let reading = content::read_with_host(&mut page).await?;
+async fn read_source(
+    url: Url,
+    domain: Option<String>,
+    browser_target_id: Option<String>,
+) -> Result<(net::Page, content::Reading)> {
+    let mut page = if browser_target_id
+        .as_deref()
+        .is_some_and(|target_id| !target_id.trim().is_empty())
+    {
+        net::Page::browser_placeholder(url.clone())
+    } else {
+        net::fetch_research(url, domain.as_deref()).await?
+    };
+    let reading = content::read_with_host_target(&mut page, browser_target_id.as_deref()).await?;
     ensure!(
         net::in_domain(&page.url, domain.as_deref()),
         "research_outside_source_domain"
@@ -681,6 +699,15 @@ impl ResearchArgs {
                 .is_none_or(|ms| (1_000..=MAX_TIMEOUT_MS).contains(&ms)),
             "invalid_arguments: timeout_ms must be 1000–{MAX_TIMEOUT_MS}"
         );
+        if let Some(target_id) = self.browser_target_id.as_deref() {
+            ensure!(
+                !target_id.trim().is_empty()
+                    && target_id == target_id.trim()
+                    && target_id.len() <= 128
+                    && !target_id.bytes().any(|byte| matches!(byte, b'\r' | b'\n')),
+                "invalid_arguments: browser_target_id is invalid"
+            );
+        }
         let domain = self
             .source_domain
             .as_deref()
@@ -721,6 +748,7 @@ impl ResearchArgs {
             locale: self.locale.clone(),
             urls,
             source_domain: domain,
+            browser_target_id: self.browser_target_id.clone(),
             timeout_ms: self.timeout_ms,
             compact_evidence: !self.exhaustive && !self.synthesize && !needs_broad_evidence(query),
         })
@@ -733,6 +761,7 @@ impl ResearchArgs {
                 && self.source_domain.is_none()
                 && self.max_sources.is_none()
                 && self.locale.is_none()
+                && self.browser_target_id.is_none()
                 && self.timeout_ms.is_none()
                 && !self.exhaustive
                 && !self.synthesize,
@@ -1239,6 +1268,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn research_request_preserves_an_authorized_browser_target() -> Result<()> {
+        let args: ResearchArgs = serde_json::from_value(json!({
+            "query":"Cargo workspace",
+            "browser_target_id":"tab-research"
+        }))?;
+        assert_eq!(
+            args.request()?.browser_target_id.as_deref(),
+            Some("tab-research")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn chinese_lookup_requires_evidence_for_both_sides_of_the_question_word() {
         let clauses = lookup_clauses("Kubernetes 中文文档 ConfigMap 保存哪些配置数据？").unwrap();
         let evidence = |spans: &[&str]| Outcome::Evidence {
@@ -1327,7 +1369,7 @@ mod tests {
                     &mut checkpoint,
                     Instant::now() + Duration::from_secs(5),
                     allow_early,
-                    |destination, _| {
+                    |destination, _, _| {
                         let mut page = save(paragraphs, false);
                         let slow = destination == slow;
                         page.url = destination;
@@ -1562,7 +1604,7 @@ mod tests {
                 &mut checkpoint,
                 Instant::now() + Duration::from_secs(8),
                 true,
-                |url, _| {
+                |url, _, _| {
                     started.set(started.get() + 1);
                     async move {
                         if url.path() != "/c" {

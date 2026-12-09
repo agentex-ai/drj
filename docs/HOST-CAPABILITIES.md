@@ -42,6 +42,9 @@ kind = "model"
 - `search` 接收 `query`、`locale` 和 `limit`。`results` 中的每项包含 `url`、`title` 与可选 `snippet`。响应和结果项可各自带 `public_metadata` 对象，供供应商传回公开的索引、排名和来源字段。DRJ 验证地址、合并排序并保留能力 ID。原文另行读取。
 - `search` 可附带 `grounded_answer`，含 `text` 和 `citations`。引用项包含公开 `url`，可附同一答案文本的 UTF-8 字节区间 `start_offset`、`end_offset`。供应商原生坐标可通过引用项的 `public_metadata` 原样提供。DRJ 检查地址和字节边界，并在 `host_search.grounded_answer` 中标记 `provider_reported`。需要逐字核验时使用读取网页获得的证据快照。
 - `browser` 接收一个公开页面的 `url`。返回同源的最终 `url`、`title`、正文 `text` 和布尔值 `truncated`。直接读取返回 `render_required` 时才会请求浏览器。由提供方执行公网 DNS 固定、逐跳重定向和子资源校验。DRJ 保存正文、引文偏移和能力出处。
+- `browser-session` 提供 `list`、`get`、`create`、`navigate`、`snapshot`、`screenshot`、`monitor`、`execute`、`close` 和 `handoff`。`takeover`、`transfer` 可作为 `handoff` 的兼容别名。参数中的 `session_id`、`browser_target_id`、`profile_id`、`target_node_id` 和 `engine` 都是不透明引用，宿主负责会话生命周期、Profile 加密、Cookie/Header/Storage 与凭据隔离、引擎路由、挑战处理和家庭节点接管。接管默认采用宿主持有状态的 Relay，浏览器凭据和存储不会离开宿主。宿主也负责授权站点清单的保存、审批和每次导航校验。DRJ 不接触 Profile 内容，不修改既有会话的 Profile，也不会把已提交的交互动作重放到另一个引擎。
+- `browser-session` 的 `create` 返回 `id` 或 `session_id`，`get` 返回会话引用和 `active` 或 `idle` 状态，`navigate` 返回同源 `url` 与会话引用。`snapshot`、`monitor` 和 `screenshot` 可返回正文、树结构、监控对象或截图字符串。宿主只有在动作尚未提交且响应明确包含 `retryable: true` 时才应允许 DRJ 尝试下一个引擎提供方。带已有会话引用的导航、执行、关闭和接管只发送一次。
+- 执行节点接管任务后，宿主可以把 `browser-session` 请求通过家庭节点租约转发，Profile、Cookie、Storage 和站点授权继续由家庭节点持有。
 - `reader` 使用同样的 URL 和正文格式。授权后，DRJ 可在 HTTP 200 响应未提供可读正文时调用，包括找不到正文的网页、未取得浏览器正文的动态页面、没有可用文本层的 PDF 或本地 PDF 提取器不可用。每次工具请求最多一次远程正文采集。远程服务及其凭据由独立插件管理。采集结果的 `method` 为 `host_reader`，能力 ID 保存在 `host_read` 和快照元数据中。配置此授权需要支持 `reader` 的 Mocon 构建。
 - `model` 接收 `query` 及最多八条 `evidence`，每条带 `index`、`citation_url` 和 `text`。结果为 `claims`，每项包含 `statement` 和所引用的编号数组 `sources`，证据不足时可返回空数组。用 `web_research` 的同步参数 `synthesize: true` 请求综合。DRJ 检查引文编号，模型陈述保存在独立的 `synthesis` 字段。
 - 启动后台研究和爬取仍可独立运行。宿主授权调用只在当前同步工具请求期间有效。
@@ -63,7 +66,7 @@ kind = "model"
 | `agentex/capabilities/list` | `{}` | `{"capabilities":[{"id":"my-search/search_web","kind":"search"}]}` |
 | `agentex/capabilities/call` | `{"id":"my-search/search_web","arguments":{...}}` | 能力结果对象 |
 
-授权以当前调用方和注册的能力 ID 为准。调用结果有效载荷最多 48 KiB。每次活动工具请求最多八次协作请求，搜索及同级 MCP 模型限 6 秒，浏览器、远程正文采集、远程爬取与 Mocon 模型路由限 18 秒。模型路由的综合请求最多经过两次供应商尝试。拒绝、超时和能力不可用分别返回 JSON-RPC 错误码 `-32041`、`-32042`、`-32043`，DRJ 保留已取得的本机结果或报告原始读取限制。
+授权以当前调用方和注册的能力 ID 为准。普通调用结果有效载荷最多 48 KiB，`browser-session` 为了容纳截图最多 4 MiB。每次活动工具请求最多八次协作请求，搜索及同级 MCP 模型限 6 秒，浏览器、远程正文采集、远程爬取与 Mocon 模型路由限 18 秒。`browser-session` 的 `timeout_ms` 由宿主校验并作为上限。模型路由的综合请求最多经过两次供应商尝试。拒绝、超时和能力不可用分别返回 JSON-RPC 错误码 `-32041`、`-32042`、`-32043`，DRJ 保留已取得的本机结果或报告原始读取限制。
 
 通用 MCP 的 `web_status` 按能力类型和状态累计协作尝试、平均耗时及模型报告的 Token 数，并显示各宿主提供方的健康状态。授权工具可以用 `usage.cost_usd` 报告当次费用。汇总返回已报告金额和覆盖的调用次数，完整费用只在每次调用均有已知金额时返回。DRJ 接收到协作结果的通用搜索请求独立检索，任务之间共享的缓存用于内置搜索。
 

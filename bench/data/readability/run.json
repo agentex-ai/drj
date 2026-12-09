@@ -4,7 +4,7 @@
   "upstream_revision": "ab4027a8b37669745016869a37a504727992b2ba",
   "samples": 260,
   "network": "disabled",
-  "benchmark_binary_sha256": "c676b0374eb77a242a93c552962b29b2e1d87af572ffe9f681b4a110c5b03261",
+  "benchmark_binary_sha256": "86164d14e1ce9c6f579102bc8a8edba9ca7fd48a8c993ef1e92a85fadf1f2cc6",
   "dependencies": {
     "crawl4ai": "0.9.6",
     "lxml": "6.2.1",

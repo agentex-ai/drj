@@ -94,7 +94,7 @@ impl Kind {
                 let (core, pre) = release.split_once('-').unwrap_or((release, ""));
                 let parts = core.split('.');
                 if parts.clone().count() != 3
-                    || !parts.clone().all(|part| integer(part))
+                    || !parts.clone().all(integer)
                     || version.contains('+') && !identifiers(build, false)
                     || release.contains('-') && !identifiers(pre, true)
                 {

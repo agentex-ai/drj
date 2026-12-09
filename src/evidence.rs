@@ -366,14 +366,14 @@ impl Engine {
             let observed = values
                 .iter()
                 .enumerate()
-                .filter_map(|(index, value)| {
+                .filter(|&(_, value)| {
                     passages
                         .iter()
                         .any(|span| literal_value(&source.body[span.clone()], value))
-                        .then(|| {
-                            observed_counts[index] += 1;
-                            *value
-                        })
+                })
+                .map(|(index, value)| {
+                    observed_counts[index] += 1;
+                    *value
                 })
                 .collect::<Vec<_>>();
             comparable += usize::from(!observed.is_empty());
@@ -506,10 +506,10 @@ fn literal_span(
         let ends_word = value.ends_with(|ch: char| ch.is_ascii_alphanumeric());
         let starts_number = value.starts_with(|ch: char| ch.is_ascii_digit());
         let ends_number = value.ends_with(|ch: char| ch.is_ascii_digit());
-        let bounded = !(starts_word && before.is_some_and(|ch| ch.is_ascii_alphanumeric()))
-            && !(ends_word && after.is_some_and(|ch| ch.is_ascii_alphanumeric()))
-            && !(starts_number && before.is_some_and(|ch| matches!(ch, '+' | '-' | '.' | '−')))
-            && !(ends_number
+        let bounded = !(starts_word && before.is_some_and(|ch| ch.is_ascii_alphanumeric())
+            || ends_word && after.is_some_and(|ch| ch.is_ascii_alphanumeric())
+            || starts_number && before.is_some_and(|ch| matches!(ch, '+' | '-' | '.' | '−'))
+            || ends_number
                 && text[end..]
                     .strip_prefix('.')
                     .is_some_and(|tail| tail.starts_with(|ch: char| ch.is_ascii_digit())));
@@ -881,10 +881,10 @@ fn qualified_passages(
         }
         // ponytail: reserve the final excerpt for a missing Latin term when
         // the same excerpt matches a compound identifier. This is lexical coverage.
-        if !spans.is_empty()
-            && spans.len() + 1 == limit
-            && !remaining.is_empty()
-            && !(matched.iter().any(|term| term.contains(['-', '.', '_']))
+        if !(spans.is_empty()
+            || spans.len() + 1 != limit
+            || remaining.is_empty()
+            || matched.iter().any(|term| term.contains(['-', '.', '_']))
                 && matched.iter().any(|term| remaining.contains(term)))
         {
             fallback.get_or_insert(span);

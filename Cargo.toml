@@ -1,6 +1,6 @@
 [package]
 name = "drj"
-version = "0.29.5"
+version = "0.29.6"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT"

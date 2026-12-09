@@ -181,6 +181,22 @@ impl Validators {
 }
 
 impl Page {
+    pub(crate) fn browser_placeholder(url: Url) -> Self {
+        Self {
+            url,
+            status: 200,
+            content_type: "text/html".into(),
+            text: Some(String::new()),
+            pdf: None,
+            truncated: false,
+            retrieved_at: String::new(),
+            retry_after: None,
+            redirects: Vec::new(),
+            validators: Validators::default(),
+            conditional_request: false,
+        }
+    }
+
     pub fn output(&self) -> Value {
         let body = self
             .text

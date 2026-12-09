@@ -49,7 +49,7 @@ fn number(text: &str) -> Option<u64> {
 fn seconds(text: &str) -> Result<Option<(Range<usize>, u64)>> {
     let lower = text.to_ascii_lowercase();
     let mut found = None;
-    for (offset, unit) in lower.match_indices(|ch| matches!(ch, '秒' | 's')) {
+    for (offset, unit) in lower.match_indices(['秒', 's']) {
         let suffix = &lower[offset..];
         let (unit, after) = if unit == "秒" {
             let unit = if suffix.starts_with("秒钟") {

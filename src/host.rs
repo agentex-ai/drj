@@ -287,6 +287,24 @@ pub(crate) async fn call_selected(
             .filter(|cost| (0.0..=1_000_000.0).contains(cost));
         let mut trace = json!({"provider":"host","capability":entry.id,"kind":kind,
             "status":status,"elapsed_ms":attempt.elapsed().as_millis()});
+        let session_retryable = kind == "browser-session"
+            && browser_session_retry_allowed(&args)
+            && response
+                .as_ref()
+                .ok()
+                .is_some_and(|data| data["retryable"].as_bool() == Some(true));
+        if session_retryable {
+            trace["retryable"] = json!(true);
+        }
+        if status == "challenge"
+            && let Some(data) = response.as_ref().ok()
+        {
+            for key in ["challenge_state", "warning_code", "reason"] {
+                if let Some(value) = data.get(key) {
+                    trace[key] = value.clone();
+                }
+            }
+        }
         if let Some(cost) = cost {
             trace["reported_cost_usd"] = json!(cost);
         }
@@ -327,7 +345,11 @@ pub(crate) async fn call_selected(
         if let Some(state) = &state
             && matches!(
                 status,
-                "ok" | "empty" | "host_timeout" | "host_unavailable" | "host_invalid_response"
+                "ok" | "empty"
+                    | "challenge"
+                    | "host_timeout"
+                    | "host_unavailable"
+                    | "host_invalid_response"
             )
         {
             let _ = health::observe(state, &provider, jiff::Timestamp::now().as_second(), &trace);
@@ -345,6 +367,15 @@ pub(crate) async fn call_selected(
             || status == "host_transport_timeout"
             || kind == "model" && status != "host_permission_denied"
             || kind == "browser" && start.elapsed().as_secs() >= 10
+            || kind == "browser-session"
+                && args["timeout_ms"].is_null()
+                && start.elapsed().as_secs() >= 10
+            || kind == "browser-session"
+                && !(session_retryable
+                    && matches!(
+                        status,
+                        "host_unavailable" | "host_timeout" | "host_invalid_response"
+                    ))
         {
             break;
         }
@@ -360,8 +391,21 @@ fn reply_status(kind: &str, args: &Value, data: &Value) -> &'static str {
     if !data.is_object() {
         return "host_invalid_response";
     }
+    if browser_challenge_payload(data) {
+        return "challenge";
+    }
     match data["status"].as_str() {
-        Some("no_results" | "empty") => return "empty",
+        Some("no_results" | "empty") if kind != "browser-session" => return "empty",
+        Some("challenge" | "login_wall" | "browser_required" | "captcha_required") => {
+            return "challenge";
+        }
+        Some("warning") if browser_challenge_payload(data) => return "challenge",
+        Some("active" | "idle")
+            if kind == "browser-session"
+                && matches!(args["action"].as_str(), Some("create" | "get")) => {}
+        Some("navigated") if kind == "browser-session" && args["action"] == "navigate" => {}
+        Some("accepted" | "transferred")
+            if kind == "browser-session" && args["action"] == "handoff" => {}
         Some("ok" | "partial") | None => {}
         _ => return "host_unavailable",
     }
@@ -384,21 +428,58 @@ fn reply_status(kind: &str, args: &Value, data: &Value) -> &'static str {
             _ => "host_invalid_response",
         },
         "browser" | "reader" => {
+            if data
+                .get("challenge_state")
+                .and_then(Value::as_object)
+                .is_some_and(|state| {
+                    state.get("required").and_then(Value::as_bool) == Some(true)
+                        || state.get("requires_browser").and_then(Value::as_bool) == Some(true)
+                        || state.get("requires_human").and_then(Value::as_bool) == Some(true)
+                        || matches!(
+                            state
+                                .get("status")
+                                .and_then(Value::as_str)
+                                .or_else(|| state.get("kind").and_then(Value::as_str))
+                                .or_else(|| state.get("code").and_then(Value::as_str)),
+                            Some(
+                                "required"
+                                    | "blocked"
+                                    | "login_wall"
+                                    | "captcha"
+                                    | "soft"
+                                    | "hard"
+                                    | "browser_required"
+                            )
+                        )
+                })
+                || matches!(
+                    data["warning_code"].as_str().or(data["reason"].as_str()),
+                    Some("challenge" | "login_wall" | "browser_required" | "captcha_required")
+                )
+            {
+                return "challenge";
+            }
             let requested = args["url"].as_str().and_then(|url| net::web_url(url).ok());
             let final_url = data["url"].as_str().and_then(|url| net::web_url(url).ok());
+            let minimum_text = if args["browser_target_id"].as_str().is_some() {
+                1
+            } else {
+                80
+            };
             if requested
                 .zip(final_url)
                 .is_some_and(|(first, last)| first.origin() == last.origin())
                 && data["truncated"].is_boolean()
                 && data["text"]
                     .as_str()
-                    .is_some_and(|text| (80..=48 * 1024).contains(&text.trim().len()))
+                    .is_some_and(|text| (minimum_text..=48 * 1024).contains(&text.trim().len()))
             {
                 "ok"
             } else {
                 "host_invalid_response"
             }
         }
+        "browser-session" => browser_session_status(args, data),
         "model" if data["claims"].is_array() => "ok",
         "crawl"
             if matches!(
@@ -418,6 +499,170 @@ fn reply_status(kind: &str, args: &Value, data: &Value) -> &'static str {
                 }) =>
         {
             "ok"
+        }
+        _ => "host_invalid_response",
+    }
+}
+
+fn browser_session_retry_allowed(args: &Value) -> bool {
+    match args["action"].as_str() {
+        Some("create") => true,
+        // A target-less navigation may still create a session. Existing targets
+        // are stateful and must never be replayed on another provider.
+        Some("navigate") => {
+            args["session_id"].as_str().is_none() && args["browser_target_id"].as_str().is_none()
+        }
+        _ => false,
+    }
+}
+
+fn browser_challenge_payload(data: &Value) -> bool {
+    fn marker(value: &Value) -> bool {
+        match value {
+            Value::Bool(value) => *value,
+            Value::String(value) => matches!(
+                value.as_str(),
+                "challenge"
+                    | "login"
+                    | "login_wall"
+                    | "captcha"
+                    | "captcha_required"
+                    | "browser_required"
+                    | "required"
+                    | "blocked"
+                    | "soft"
+                    | "hard"
+            ),
+            Value::Object(object) => {
+                object.get("required").and_then(Value::as_bool) == Some(true)
+                    || object.get("requires_browser").and_then(Value::as_bool) == Some(true)
+                    || object.get("requires_human").and_then(Value::as_bool) == Some(true)
+                    || object.get("kind").is_some_and(marker)
+                    || object.get("status").is_some_and(marker)
+                    || object.get("code").is_some_and(marker)
+            }
+            _ => false,
+        }
+    }
+
+    data.get("challenge_state").is_some_and(marker)
+        || data.get("challenge").is_some_and(marker)
+        || data.get("login_wall").is_some_and(marker)
+        || data.get("browser_required").is_some_and(marker)
+        || data.get("captcha_required").is_some_and(marker)
+        || data.get("warning_code").is_some_and(marker)
+        || data.get("reason").is_some_and(marker)
+        || data
+            .get("warning_codes")
+            .and_then(Value::as_array)
+            .is_some_and(|codes| codes.iter().any(marker))
+}
+
+fn browser_session_status(args: &Value, data: &Value) -> &'static str {
+    let action = args["action"].as_str().unwrap_or_default();
+    if !(matches!(
+        data["status"].as_str(),
+        None | Some("ok" | "partial" | "empty")
+    ) || matches!(action, "create" | "get")
+        && matches!(data["status"].as_str(), Some("active" | "idle"))
+        || action == "navigate" && data["status"] == "navigated")
+    {
+        return "host_unavailable";
+    }
+    let reference = |value: &Value| {
+        value
+            .as_str()
+            .is_some_and(|id| !id.trim().is_empty() && id.len() <= 128)
+    };
+    match action {
+        "list" => match data.get("sessions") {
+            Some(Value::Array(sessions))
+                if sessions.len() <= 32
+                    && sessions.iter().all(|session| {
+                        session.is_object()
+                            && (reference(&session["id"]) || reference(&session["session_id"]))
+                    }) =>
+            {
+                "ok"
+            }
+            None => "host_invalid_response",
+            _ => "host_invalid_response",
+        },
+        "create" => {
+            if reference(&data["session_id"]) || reference(&data["id"]) {
+                "ok"
+            } else {
+                "host_invalid_response"
+            }
+        }
+        "get" => {
+            if (reference(&data["session_id"]) || reference(&data["id"]))
+                && data["status"].as_str().is_some()
+            {
+                "ok"
+            } else {
+                "host_invalid_response"
+            }
+        }
+        "navigate" => {
+            let id_ok = reference(&data["session_id"])
+                || reference(&data["id"])
+                || reference(&data["target_id"]);
+            let url_ok = data["url"]
+                .as_str()
+                .and_then(|url| net::web_url(url).ok())
+                .is_some();
+            if data["status"] == "navigated" || id_ok && url_ok {
+                "ok"
+            } else {
+                "host_invalid_response"
+            }
+        }
+        "snapshot" | "screenshot" | "monitor" => {
+            if data["text"]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty())
+                || data["content"]
+                    .as_str()
+                    .is_some_and(|text| !text.trim().is_empty())
+                || data["tree"]
+                    .as_str()
+                    .is_some_and(|tree| !tree.trim().is_empty())
+                || data["accessibility_tree"]
+                    .as_str()
+                    .is_some_and(|tree| !tree.trim().is_empty())
+                || data["interactive_tree"]
+                    .as_str()
+                    .is_some_and(|tree| !tree.trim().is_empty())
+                || data["screenshot"]
+                    .as_str()
+                    .is_some_and(|image| !image.trim().is_empty())
+                || data.get("monitor").is_some_and(Value::is_object)
+                || data.get("image").is_some_and(Value::is_object)
+                || data.get("text").is_some_and(Value::is_object)
+                || data.get("text_monitor").is_some_and(Value::is_object)
+            {
+                "ok"
+            } else {
+                "host_invalid_response"
+            }
+        }
+        "close" => "ok",
+        "execute" | "handoff" => {
+            if data.get("status").is_some()
+                || reference(&data["session_id"])
+                || reference(&data["id"])
+                || data["page_url"]
+                    .as_str()
+                    .and_then(|url| net::web_url(url).ok())
+                    .is_some()
+                || data["page_title"].as_str().is_some()
+                || data.get("extracted_data").is_some()
+            {
+                "ok"
+            } else {
+                "host_invalid_response"
+            }
         }
         _ => "host_invalid_response",
     }
@@ -591,5 +836,232 @@ mod tests {
             Ok(json!({}))
         });
         tokio::join!(measured, broker).0.unwrap();
+    }
+
+    #[test]
+    fn browser_session_status_accepts_empty_lists_and_rejects_unscoped_snapshots() {
+        assert_eq!(
+            browser_session_status(
+                &json!({"action":"list"}),
+                &json!({"status":"empty","sessions":[]})
+            ),
+            "ok"
+        );
+        assert_eq!(
+            browser_session_status(
+                &json!({"action":"list"}),
+                &json!({"sessions":[{"id":"tab-1"}]})
+            ),
+            "ok"
+        );
+        assert_eq!(
+            browser_session_status(&json!({"action":"snapshot"}), &json!({"status":"ok"})),
+            "host_invalid_response"
+        );
+        assert_eq!(
+            browser_session_status(
+                &json!({"action":"monitor"}),
+                &json!({"kind":"text","text":{"title":"Page"}})
+            ),
+            "ok"
+        );
+        assert_eq!(
+            browser_session_status(
+                &json!({"action":"get"}),
+                &json!({"id":"tab-1","status":"active","engine":"chromium_relay"})
+            ),
+            "ok"
+        );
+        assert_eq!(
+            browser_session_status(
+                &json!({"action":"create"}),
+                &json!({"id":"tab-2","status":"active","engine":"chromium_managed"})
+            ),
+            "ok"
+        );
+        assert_eq!(
+            browser_session_status(
+                &json!({"action":"snapshot"}),
+                &json!({"status":"ok","content":"rendered page"})
+            ),
+            "ok"
+        );
+        assert_eq!(
+            browser_session_status(
+                &json!({"action":"execute"}),
+                &json!({"page_url":"https://example.org","page_title":"Example"})
+            ),
+            "ok"
+        );
+        assert_eq!(
+            browser_session_status(&json!({"action":"close"}), &json!({})),
+            "ok"
+        );
+        assert_eq!(
+            reply_status(
+                "browser-session",
+                &json!({"action":"navigate"}),
+                &json!({"status":"navigated"})
+            ),
+            "ok"
+        );
+        assert_eq!(
+            reply_status(
+                "browser",
+                &json!({"url":"https://example.org"}),
+                &json!({"status":"ok","challenge_state":{"required":true}})
+            ),
+            "challenge"
+        );
+        assert_eq!(
+            reply_status(
+                "browser",
+                &json!({"url":"https://example.org"}),
+                &json!({"status":"warning","warning_code":"login_wall"})
+            ),
+            "challenge"
+        );
+        assert_eq!(
+            reply_status(
+                "browser",
+                &json!({"url":"https://example.org"}),
+                &json!({"status":"ok","browser_required":true})
+            ),
+            "challenge"
+        );
+        assert_eq!(
+            reply_status(
+                "browser",
+                &json!({"url":"https://example.org"}),
+                &json!({"status":"ok","challenge_state":{"kind":"login"}})
+            ),
+            "challenge"
+        );
+        assert_eq!(
+            reply_status(
+                "browser",
+                &json!({"url":"https://example.org"}),
+                &json!({"status":"ok","challenge_state":{"kind":"hard","requires_human":true}})
+            ),
+            "challenge"
+        );
+    }
+
+    #[tokio::test]
+    async fn browser_session_stateful_actions_are_sent_once() {
+        let (host, mut requests) = Host::channel();
+        let tool = host.scope(async {
+            let response = call(
+                "browser-session",
+                json!({"action":"create","profile_id":"private"}),
+            )
+            .await
+            .unwrap();
+            assert!(response.result.is_some());
+            assert_eq!(response.trace["status"], "ok");
+        });
+        let broker = async {
+            requests
+                .recv()
+                .await
+                .unwrap()
+                .reply
+                .send(Ok(json!({
+                    "capabilities":[
+                        {"id":"managed/browser","kind":"browser-session"},
+                        {"id":"relay/browser","kind":"browser-session"}
+                    ]
+                })))
+                .unwrap();
+            let request = requests.recv().await.unwrap();
+            assert_eq!(request.params["id"], "managed/browser");
+            assert_eq!(
+                request.params["arguments"],
+                json!({"action":"create","profile_id":"private"})
+            );
+            request
+                .reply
+                .send(Ok(json!({"status":"ok","id":"tab-1"})))
+                .unwrap();
+            assert!(requests.try_recv().is_err());
+        };
+        tokio::join!(tool, broker);
+    }
+
+    #[tokio::test]
+    async fn browser_session_retries_only_an_uncommitted_engine_failure() {
+        let (host, mut requests) = Host::channel();
+        let tool = host.scope(async {
+            let response = call("browser-session", json!({"action":"create"}))
+                .await
+                .unwrap();
+            assert!(response.result.is_some());
+            assert_eq!(response.trace["capability"], "relay/browser");
+            assert_eq!(response.trace["attempts"][0]["retryable"], true);
+        });
+        let broker = async {
+            requests
+                .recv()
+                .await
+                .unwrap()
+                .reply
+                .send(Ok(json!({
+                    "capabilities":[
+                        {"id":"managed/browser","kind":"browser-session"},
+                        {"id":"relay/browser","kind":"browser-session"}
+                    ]
+                })))
+                .unwrap();
+            let first = requests.recv().await.unwrap();
+            assert_eq!(first.params["id"], "managed/browser");
+            first
+                .reply
+                .send(Ok(json!({"status":"unavailable","retryable":true})))
+                .unwrap();
+            let second = requests.recv().await.unwrap();
+            assert_eq!(second.params["id"], "relay/browser");
+            second
+                .reply
+                .send(Ok(json!({"status":"ok","id":"tab-2"})))
+                .unwrap();
+        };
+        tokio::join!(tool, broker);
+    }
+
+    #[tokio::test]
+    async fn browser_session_does_not_replay_an_existing_target() {
+        let (host, mut requests) = Host::channel();
+        let tool = host.scope(async {
+            let response = call(
+                "browser-session",
+                json!({"action":"navigate","session_id":"tab-1","url":"https://example.org"}),
+            )
+            .await
+            .unwrap();
+            assert!(response.result.is_none());
+            assert_eq!(response.trace["status"], "host_unavailable");
+        });
+        let broker = async {
+            requests
+                .recv()
+                .await
+                .unwrap()
+                .reply
+                .send(Ok(json!({
+                    "capabilities":[
+                        {"id":"managed/browser","kind":"browser-session"},
+                        {"id":"relay/browser","kind":"browser-session"}
+                    ]
+                })))
+                .unwrap();
+            let request = requests.recv().await.unwrap();
+            assert_eq!(request.params["id"], "managed/browser");
+            request
+                .reply
+                .send(Ok(json!({"status":"unavailable","retryable":true})))
+                .unwrap();
+            assert!(requests.try_recv().is_err());
+        };
+        tokio::join!(tool, broker);
     }
 }

@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "profile-isolation",
+      "operation": "browser_session",
+      "args": {"action": "navigate", "session_id": "tab-1", "profile_id": "private", "url": "https://example.org/"},
+      "fixture": "none",
+      "expect": "invalid_arguments",
+      "repetitions": 5
+    },
+    {
+      "id": "engine-validation",
+      "operation": "browser_session",
+      "args": {"action": "create", "engine": "unknown"},
+      "fixture": "none",
+      "expect": "invalid_arguments",
+      "repetitions": 5
+    },
+    {
+      "id": "challenge-classification",
+      "operation": "browser_session",
+      "args": {"action": "navigate", "url": "https://example.org/challenge", "engine": "chromium_managed"},
+      "fixture": "challenge",
+      "expect": "challenge",
+      "repetitions": 5
+    },
+    {
+      "id": "challenge-no-engine-replay",
+      "operation": "browser_session",
+      "args": {"action": "navigate", "url": "https://example.org/challenge", "engine": "chromium_managed"},
+      "fixture": "challenge_multi",
+      "expect": "challenge_single_attempt",
+      "repetitions": 5
+    },
+    {
+      "id": "engine-fallback",
+      "operation": "browser_session",
+      "args": {"action": "create", "engine": "chromium_managed"},
+      "fixture": "retryable_create",
+      "expect": "retryable_create",
+      "repetitions": 5
+    },
+    {
+      "id": "existing-target-no-replay",
+      "operation": "browser_session",
+      "args": {"action": "navigate", "browser_target_id": "tab-1", "url": "https://example.org/"},
+      "fixture": "existing_target",
+      "expect": "single_attempt",
+      "repetitions": 5
+    },
+    {
+      "id": "nonretryable-create-no-fallback",
+      "operation": "browser_session",
+      "args": {"action": "create", "engine": "chromium_managed"},
+      "fixture": "nonretryable_create",
+      "expect": "single_attempt",
+      "repetitions": 5
+    },
+    {
+      "id": "family-node-handoff",
+      "operation": "browser_session",
+      "args": {"action": "transfer", "session_id": "tab-1", "target_node_id": "family-1"},
+      "fixture": "handoff",
+      "expect": "redacted_handoff",
+      "repetitions": 5
+    },
+    {
+      "id": "family-node-handoff-no-replay",
+      "operation": "browser_session",
+      "args": {"action": "transfer", "session_id": "tab-1", "target_node_id": "family-1"},
+      "fixture": "handoff_unavailable",
+      "expect": "single_attempt",
+      "repetitions": 5
+    },
+    {
+      "id": "relay-session-snapshot",
+      "operation": "browser_session",
+      "args": {"action": "snapshot", "session_id": "tab-1"},
+      "fixture": "snapshot",
+      "expect": "snapshot",
+      "repetitions": 5
+    },
+    {
+      "id": "empty-session-list",
+      "operation": "browser_session",
+      "args": {"action": "list"},
+      "fixture": "empty_session_list",
+      "expect": "empty_session_list",
+      "repetitions": 5
+    },
+    {
+      "id": "session-rendered-read",
+      "operation": "web_fetch",
+      "args": {"url": "https://example.org/private", "browser_target_id": "tab-1"},
+      "fixture": "rendered_read",
+      "expect": "host_browser",
+      "repetitions": 5
+    },
+    {
+      "id": "site-authorization-denied",
+      "operation": "browser_session",
+      "args": {"action": "navigate", "url": "https://example.org/private"},
+      "fixture": "permission_denied",
+      "expect": "permission_denied",
+      "repetitions": 5
+    },
+    {
+      "id": "missing-browser-capability",
+      "operation": "browser_session",
+      "args": {"action": "create", "engine": "chromium_managed"},
+      "fixture": "empty_capability",
+      "expect": "missing_capability",
+      "repetitions": 5
+    }
+  ]
+}

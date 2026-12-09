@@ -142,19 +142,39 @@ pub async fn read(page: &Page) -> Result<Reading> {
     Ok(result)
 }
 
-pub(crate) async fn read_with_host(page: &mut Page) -> Result<Reading> {
+pub(crate) async fn read_with_host_target(
+    page: &mut Page,
+    browser_target_id: Option<&str>,
+) -> Result<Reading> {
     let mut reading = read(page).await?;
-    let routes: &[(&str, &str)] = match (reading.reason, page.truncated || page.status != 200) {
-        (Some("render_required"), false) => {
-            &[("browser", "host_browser"), ("reader", "host_reader")]
+    let has_session = browser_target_id.is_some_and(|id| !id.trim().is_empty());
+    let routes: &[(&str, &str)] = if has_session && page.status == 200 && !page.truncated {
+        // An explicit session target means the caller opted into authenticated browser state.
+        &[("browser", "host_browser")]
+    } else {
+        match (reading.reason, page.truncated || page.status != 200) {
+            (Some("render_required"), false) => {
+                &[("browser", "host_browser"), ("reader", "host_reader")]
+            }
+            (Some("empty" | "pdf_no_text" | "pdf_extractor_unavailable"), false) => {
+                &[("reader", "host_reader")]
+            }
+            _ => return Ok(reading),
         }
-        (Some("empty" | "pdf_no_text" | "pdf_extractor_unavailable"), false) => {
-            &[("reader", "host_reader")]
-        }
-        _ => return Ok(reading),
     };
     for &(kind, method) in routes {
-        let Some(mut response) = host::call(kind, json!({"url":page.url})).await else {
+        let mut args = json!({"url":page.url});
+        if kind == "browser"
+            && let Some(target_id) = browser_target_id.filter(|id| !id.trim().is_empty())
+        {
+            args["browser_target_id"] = json!(target_id);
+        }
+        let Some(mut response) = host::call(kind, args).await else {
+            if has_session && kind == "browser" {
+                reading.reason = Some("host_capability_missing");
+                reading.body = None;
+                return Ok(reading);
+            }
             continue;
         };
         if let Some(previous) = reading.host_trace.take() {
@@ -162,6 +182,27 @@ pub(crate) async fn read_with_host(page: &mut Page) -> Result<Reading> {
         }
         reading.host_trace = Some(response.trace);
         let Some(data) = response.result else {
+            if reading
+                .host_trace
+                .as_ref()
+                .is_some_and(|trace| trace["status"] == "challenge")
+            {
+                reading.reason = Some("challenge");
+                reading.body = None;
+            } else if has_session && kind == "browser" {
+                let status = reading
+                    .host_trace
+                    .as_ref()
+                    .and_then(|trace| trace["status"].as_str())
+                    .unwrap_or("host_unavailable");
+                reading.reason = Some(match status {
+                    "host_permission_denied" => "access_denied",
+                    "host_timeout" | "host_transport_timeout" => "timeout",
+                    "host_invalid_response" => "host_invalid_response",
+                    _ => "host_unavailable",
+                });
+                reading.body = None;
+            }
             continue;
         };
         let target = net::web_url(data["url"].as_str().context("host_invalid_response")?)?;
@@ -450,17 +491,15 @@ fn article(raw: &str, url: &Url) -> Result<Article> {
     for (id, attr, target) in links {
         if let Some(mut node) = doc.tree.get_mut(id)
             && let scraper::Node::Element(element) = node.value()
-        {
-            if let Some(index) = element
+            && let Some(index) = element
                 .attrs
                 .iter()
                 .position(|(name, _)| name.local.as_ref() == attr)
-            {
-                if let Some(target) = target {
-                    element.attrs[index].1 = target.as_str().into();
-                } else {
-                    element.attrs.remove(index);
-                }
+        {
+            if let Some(target) = target {
+                element.attrs[index].1 = target.as_str().into();
+            } else {
+                element.attrs.remove(index);
             }
         }
     }
@@ -617,6 +656,7 @@ fn readable_root(body: ElementRef<'_>) -> ElementRef<'_> {
     best.map_or(body, |(_, _, node)| node)
 }
 
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -721,6 +761,65 @@ mod tests {
         )?;
         assert!(cascade.body.contains("Hidden paragraph"));
         assert!(cascade.visibility_rules);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn browser_fallback_forwards_an_existing_session_target() -> Result<()> {
+        let url = Url::parse("https://example.org/app")?;
+        let mut page = Page {
+            url: url.clone(),
+            status: 200,
+            content_type: "text/html".into(),
+            text: Some("<div id='app'></div><script src='/app.js'></script>".into()),
+            truncated: false,
+            retrieved_at: String::new(),
+            retry_after: None,
+            redirects: Vec::new(),
+            validators: Default::default(),
+            pdf: None,
+            conditional_request: false,
+        };
+        let (host, mut requests) = host::Host::channel();
+        let read = host.scope(read_with_host_target(&mut page, Some("tab-42")));
+        let broker = async {
+            requests
+                .recv()
+                .await
+                .unwrap()
+                .reply
+                .send(Ok(
+                    json!({"capabilities":[{"id":"relay/browser","kind":"browser"}]}),
+                ))
+                .unwrap();
+            let request = requests.recv().await.unwrap();
+            assert_eq!(request.params["id"], "relay/browser");
+            assert_eq!(request.params["arguments"]["browser_target_id"], "tab-42");
+            request
+                .reply
+                .send(Ok(json!({
+                    "status":"ok",
+                    "url":"https://example.org/app",
+                    "title":"App",
+                    "text":"Rendered application content with enough readable text to prove that the existing browser session was used.",
+                    "truncated":false
+                })))
+                .unwrap();
+        };
+        let (reading, _) = tokio::join!(read, broker);
+        let reading = reading?;
+        assert_eq!(reading.method, "host_browser");
+        assert!(reading.body.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_explicit_session_reports_missing_host_capability() -> Result<()> {
+        let url = Url::parse("https://example.org/app")?;
+        let mut page = net::Page::browser_placeholder(url);
+        let reading = read_with_host_target(&mut page, Some("tab-absent")).await?;
+        assert_eq!(reading.reason, Some("host_capability_missing"));
+        assert!(reading.body.is_none());
         Ok(())
     }
 }

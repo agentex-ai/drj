@@ -60,7 +60,7 @@ pub async fn benchmark_read_html(reader: impl std::io::Read) -> Result<Value> {
     }))
 }
 
-pub const TOOL_NAMES: [&str; 13] = [
+pub const TOOL_NAMES: [&str; 14] = [
     "web_task",
     "web_search",
     "web_fetch",
@@ -74,6 +74,7 @@ pub const TOOL_NAMES: [&str; 13] = [
     "web_extract",
     "web_verify",
     "web_compare",
+    "browser_session",
 ];
 
 #[derive(Clone)]
@@ -99,6 +100,7 @@ struct FetchArgs {
     url: String,
     #[serde(default)]
     download: bool,
+    browser_target_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -106,6 +108,21 @@ struct FetchArgs {
 struct ReadArgs {
     url: String,
     extract: Option<extract::ExtractOptions>,
+    browser_target_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserSessionArgs {
+    action: String,
+    session_id: Option<String>,
+    browser_target_id: Option<String>,
+    target_node_id: Option<String>,
+    url: Option<String>,
+    profile_id: Option<String>,
+    engine: Option<String>,
+    command: Option<Value>,
+    timeout_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -163,13 +180,13 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "web_fetch",
             "Inspect the HTTP response for a public URL or download the original file. A complete download of up to 8 MiB includes its local path and SHA-256.",
-            json!({"url":url,"download":{"type":"boolean"}}),
+            json!({"url":url,"download":{"type":"boolean"},"browser_target_id":{"type":"string","maxLength":128,"description":"Reuse an authorized browser tab/session for an authenticated rendered read. Not available for downloads."}}),
             &["url"],
         ),
         tool(
             "web_read",
             "Read the original text at a public webpage or a PDF with a text layer. Get a citable snapshot and PDF page locations, or pull specific fields from HTML and JSON.",
-            json!({"url":url,"extract":{"type":"object","properties":{"fields":fields},"additionalProperties":false},"host_budget":host_budget}),
+            json!({"url":url,"browser_target_id":{"type":"string","maxLength":128,"description":"Reuse an authorized browser tab/session for login, challenge, or dynamic pages."},"extract":{"type":"object","properties":{"fields":fields},"additionalProperties":false},"host_budget":host_budget}),
             &["url"],
         ),
         tool(
@@ -211,6 +228,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "trace":{"type":"boolean","description":"Use when the user wants to see which sources were handled, slow or still pending."},
                 "urls":{"type":"array","minItems":1,"maxItems":6,"items":url},
                 "source_domain":{"type":"string","description":"Keep evidence from this public domain and its subdomains"},
+                "browser_target_id":{"type":"string","maxLength":128,"description":"Reuse an authorized browser tab/session for authenticated or challenge-protected sources."},
                 "synthesize":{"type":"boolean"},"host_budget":host_budget}),
             &[],
         ),
@@ -255,6 +273,23 @@ pub fn tool_definitions() -> Vec<Value> {
             json!({"source_ids":ids,"topic":query,"values":values,"normalization":normalization}),
             &["source_ids", "topic"],
         ),
+        tool(
+            "browser_session",
+            "Create or reuse an authorized interactive browser session for navigation, snapshots, monitoring, and user-approved handoff.",
+            json!({
+                "action":{"type":"string","enum":["list","get","create","navigate","snapshot","screenshot","monitor","execute","close","handoff","takeover","transfer"]},
+                "session_id":{"type":"string","maxLength":128},
+                "browser_target_id":{"type":"string","maxLength":128,"description":"Existing browser tab/session ID."},
+                "target_node_id":{"type":"string","maxLength":128,"description":"Opaque host-owned family or relay node target for handoff."},
+                "url":url,
+                "profile_id":{"type":"string","maxLength":128,"description":"Opaque host-owned browser profile reference."},
+                "engine":{"type":"string","enum":["lightpanda","chromium_managed","chromium_relay"]},
+                "command":{"type":"object","description":"Host-defined browser action payload for an approved session."},
+                "timeout_ms":{"type":"integer","minimum":1000,"maximum":300000},
+                "host_budget":host_budget
+            }),
+            &["action"],
+        ),
     ]
 }
 
@@ -294,7 +329,7 @@ impl Engine {
         }
         let budget = if matches!(
             name,
-            "web_search" | "web_read" | "web_research" | "web_crawl"
+            "web_search" | "web_read" | "web_research" | "web_crawl" | "browser_session"
         ) && let Some(value) = args
             .as_object_mut()
             .and_then(|args| args.remove("host_budget"))
@@ -338,6 +373,20 @@ impl Engine {
             "web_fetch" => {
                 let args: FetchArgs = argument(args)?;
                 let url = web_url(&args.url)?;
+                if let Some(target_id) = args.browser_target_id.as_deref() {
+                    ensure!(
+                        !target_id.trim().is_empty()
+                            && target_id == target_id.trim()
+                            && target_id.len() <= 128
+                            && !target_id.bytes().any(|byte| matches!(byte, b'\r' | b'\n')),
+                        "invalid_arguments: browser_target_id is invalid"
+                    );
+                    ensure!(
+                        !args.download,
+                        "invalid_arguments: browser_target_id cannot be used with download"
+                    );
+                    return self.fetch_with_browser_session(url, target_id).await;
+                }
                 if !args.download {
                     return Ok(net::fetch(url, None).await?.output());
                 }
@@ -359,10 +408,24 @@ impl Engine {
             }
             "web_read" => {
                 let args: ReadArgs = argument(args)?;
+                if let Some(target_id) = args.browser_target_id.as_deref() {
+                    ensure!(
+                        !target_id.trim().is_empty()
+                            && target_id == target_id.trim()
+                            && target_id.len() <= 128
+                            && !target_id.bytes().any(|byte| matches!(byte, b'\r' | b'\n')),
+                        "invalid_arguments: browser_target_id is invalid"
+                    );
+                }
                 if let Some(extract) = args.extract {
+                    ensure!(
+                        args.browser_target_id.is_none(),
+                        "invalid_arguments: browser_target_id cannot be combined with extract"
+                    );
                     return self.extract(&args.url, extract.fields).await;
                 }
-                self.read_public(web_url(&args.url)?).await
+                self.read_public(web_url(&args.url)?, args.browser_target_id.as_deref())
+                    .await
             }
             "web_discover" => {
                 let args: DiscoverArgs = argument(args)?;
@@ -387,8 +450,211 @@ impl Engine {
             "web_verify" if args["action"] == "check" => self.evidence(args),
             "web_verify" => self.verify(args),
             "web_compare" => self.compare(args),
+            "browser_session" => self.browser_session(args).await,
             _ => anyhow::bail!("unknown_tool"),
         }
+    }
+
+    async fn browser_session(&self, value: Value) -> Result<Value> {
+        let args: BrowserSessionArgs = argument(value)?;
+        let action = match args.action.trim() {
+            "takeover" | "transfer" => "handoff",
+            action => action,
+        };
+        ensure!(
+            matches!(
+                action,
+                "list"
+                    | "get"
+                    | "create"
+                    | "navigate"
+                    | "snapshot"
+                    | "screenshot"
+                    | "monitor"
+                    | "execute"
+                    | "close"
+                    | "handoff"
+            ),
+            "invalid_arguments: unsupported browser session action"
+        );
+        let session_id = args
+            .session_id
+            .as_deref()
+            .or(args.browser_target_id.as_deref());
+        ensure!(
+            args.session_id
+                .as_deref()
+                .zip(args.browser_target_id.as_deref())
+                .is_none_or(|(left, right)| left == right),
+            "invalid_arguments: session_id and browser_target_id must match"
+        );
+        if let Some(url) = args.url.as_deref() {
+            web_url(url)?;
+        }
+        if action == "navigate" {
+            ensure!(
+                args.url
+                    .as_deref()
+                    .is_some_and(|url| !url.trim().is_empty()),
+                "invalid_arguments: browser session navigate requires url"
+            );
+        }
+        if let Some(node_id) = args.target_node_id.as_deref() {
+            ensure!(
+                action == "handoff",
+                "invalid_arguments: target_node_id requires handoff"
+            );
+            ensure!(
+                !node_id.trim().is_empty()
+                    && node_id == node_id.trim()
+                    && node_id.len() <= 128
+                    && !node_id.bytes().any(|byte| matches!(byte, b'\r' | b'\n')),
+                "invalid_arguments: target_node_id is invalid"
+            );
+        }
+        if matches!(
+            action,
+            "get" | "snapshot" | "screenshot" | "monitor" | "execute" | "close" | "handoff"
+        ) {
+            ensure!(
+                session_id.is_some_and(|id| !id.trim().is_empty()),
+                "invalid_arguments: browser session action requires session_id"
+            );
+        }
+        if action == "execute" {
+            ensure!(
+                args.command.as_ref().is_some_and(Value::is_object),
+                "invalid_arguments: browser session execute requires command"
+            );
+        }
+        if args.command.is_some() {
+            ensure!(
+                matches!(action, "execute" | "handoff"),
+                "invalid_arguments: command requires execute or handoff"
+            );
+        }
+        if args.profile_id.is_some() {
+            ensure!(
+                action == "create",
+                "invalid_arguments: profile_id requires create"
+            );
+        }
+        for value in [
+            args.session_id.as_deref(),
+            args.browser_target_id.as_deref(),
+            args.target_node_id.as_deref(),
+            args.profile_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            ensure!(
+                !value.trim().is_empty()
+                    && value == value.trim()
+                    && value.len() <= 128
+                    && !value.bytes().any(|byte| matches!(byte, b'\r' | b'\n')),
+                "invalid_arguments: browser session reference is invalid"
+            );
+        }
+        if let Some(engine) = &args.engine {
+            ensure!(
+                matches!(
+                    engine.as_str(),
+                    "lightpanda" | "chromium_managed" | "chromium_relay"
+                ),
+                "invalid_arguments: unsupported browser session engine"
+            );
+            ensure!(
+                matches!(action, "create" | "navigate"),
+                "invalid_arguments: engine requires create or navigate"
+            );
+            if action == "navigate" {
+                ensure!(
+                    session_id.is_none(),
+                    "invalid_arguments: engine cannot change an existing session"
+                );
+            }
+        }
+        let mut forwarded = json!({"action":action});
+        let object = forwarded.as_object_mut().expect("browser session object");
+        if let Some(id) = session_id {
+            object.insert("session_id".into(), json!(id));
+            object.insert("browser_target_id".into(), json!(id));
+        }
+        if let Some(url) = args.url {
+            object.insert("url".into(), json!(url));
+        }
+        if let Some(node_id) = args.target_node_id {
+            object.insert("target_node_id".into(), json!(node_id));
+        }
+        if let Some(profile_id) = args.profile_id {
+            object.insert("profile_id".into(), json!(profile_id));
+        }
+        if let Some(engine) = args.engine {
+            object.insert("engine".into(), json!(engine));
+        }
+        if let Some(command) = args.command {
+            object.insert("command".into(), command);
+        }
+        if let Some(timeout_ms) = args.timeout_ms {
+            ensure!(
+                (1_000..=300_000).contains(&timeout_ms),
+                "invalid_arguments: timeout_ms must be between 1000 and 300000"
+            );
+            object.insert("timeout_ms".into(), json!(timeout_ms));
+        }
+        let Some(response) = host::call("browser-session", forwarded).await else {
+            return Ok(json!({
+                "status":"unavailable",
+                "reason":"host_capability_missing"
+            }));
+        };
+        let mut result = response.result.unwrap_or_else(|| {
+            json!({
+                "status":"unavailable",
+                "reason":response.trace["status"],
+                "trace":response.trace
+            })
+        });
+        redact_browser_session_value(&mut result);
+        if result.is_object() {
+            result["host_trace"] = response.trace;
+        }
+        Ok(result)
+    }
+
+    async fn fetch_with_browser_session(&self, url: url::Url, target_id: &str) -> Result<Value> {
+        let Some(response) =
+            host::call("browser", json!({"url":url,"browser_target_id":target_id})).await
+        else {
+            return Ok(json!({
+                "status":"unavailable",
+                "reason":"host_capability_missing",
+                "url":url
+            }));
+        };
+        let Some(data) = response.result else {
+            return Ok(json!({
+                "status":"unavailable",
+                "reason":response.trace["status"],
+                "url":url,
+                "host_read":response.trace
+            }));
+        };
+        let body = data["text"].as_str().context("host_invalid_response")?;
+        let final_url = web_url(data["url"].as_str().context("host_invalid_response")?)?;
+        Ok(json!({
+            "status":"ok",
+            "url":final_url,
+            "http_status":200,
+            "content_type":"text/markdown",
+            "body":body,
+            "truncated":data["truncated"],
+            "reason":Value::Null,
+            "method":"host_browser",
+            "title":data["title"],
+            "host_read":response.trace
+        }))
     }
 
     async fn read(&self, requested: &url::Url, page: &net::Page) -> Result<Value> {
@@ -396,17 +662,27 @@ impl Engine {
         read_output(&store::open(&self.state)?, requested, page, &reading)
     }
 
-    async fn read_public(&self, url: url::Url) -> Result<Value> {
+    async fn read_public(&self, url: url::Url, browser_target_id: Option<&str>) -> Result<Value> {
         let mut db = store::open(&self.state)?;
+        let session_bound = browser_target_id.is_some_and(|id| !id.trim().is_empty());
         // The version scopes the cache to the same HTTP user agent and extraction rules.
         let key = format!("{}\n{url}", env!("CARGO_PKG_VERSION"));
-        let cached = store::CachedRead::lookup(&db, &key)?;
+        // Session-backed reads may contain private content, so never reuse or populate the
+        // anonymous public read cache for them.
+        let cached = (!session_bound)
+            .then(|| store::CachedRead::lookup(&db, &key))
+            .transpose()?
+            .flatten();
         let conditions = cached
             .as_ref()
             .map(|(_, saved)| (&saved.target, &saved.validators));
         let fetch_started = tokio::time::Instant::now();
         let deadline = fetch_started + net::FETCH_TIMEOUT;
-        let mut page = net::fetch_conditional(url.clone(), conditions).await?;
+        let mut page = if session_bound {
+            net::Page::browser_placeholder(url.clone())
+        } else {
+            net::fetch_conditional(url.clone(), conditions).await?
+        };
         let mut fetch_ms = fetch_started.elapsed().as_millis();
         if let Some((entry, mut saved)) = cached {
             if let Some((snapshot, validators)) = saved.snapshot(&db, &url, &page) {
@@ -445,7 +721,7 @@ impl Engine {
             );
         }
         let extract_started = tokio::time::Instant::now();
-        let reading = content::read_with_host(&mut page).await?;
+        let reading = content::read_with_host_target(&mut page, browser_target_id).await?;
         let extract_ms = extract_started.elapsed().as_millis();
         let mut output = read_output(&db, &url, &page, &reading)?;
         if page.status == 200
@@ -453,6 +729,7 @@ impl Engine {
             && !page.validators.is_empty()
             && matches!(reading.method, "http" | "http_markdown" | "http_pdf")
             && !reading.truncated
+            && !session_bound
             && reading.host_trace.is_none()
             && !reading.attempts.contains(&"blitz_unavailable")
             && let Some(source_id) = output["source_id"].as_str()
@@ -501,6 +778,47 @@ fn reading_json(id: &str, sha256: &str, body: &str, metadata: &Value) -> Value {
         output["pdf"] = pdf.clone();
     }
     output
+}
+
+fn redact_browser_session_value(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(redact_browser_session_value),
+        Value::Object(object) => {
+            let sensitive: Vec<_> = object
+                .keys()
+                .filter(|key| {
+                    matches!(
+                        key.to_ascii_lowercase().replace('-', "_").as_str(),
+                        "cookie"
+                            | "cookies"
+                            | "set_cookie"
+                            | "headers"
+                            | "authorization"
+                            | "password"
+                            | "secret"
+                            | "api_key"
+                            | "client_secret"
+                            | "private_key"
+                            | "token"
+                            | "tokens"
+                            | "access_token"
+                            | "refresh_token"
+                            | "credentials"
+                            | "username"
+                            | "proxy"
+                            | "local_storage"
+                            | "session_storage"
+                    )
+                })
+                .cloned()
+                .collect();
+            for key in sensitive {
+                object.remove(&key);
+            }
+            object.values_mut().for_each(redact_browser_session_value);
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
 }
 
 pub(crate) fn site(url: &url::Url) -> String {
@@ -635,6 +953,150 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn browser_session_tool_forwards_handoff_without_returning_credentials() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let engine = Engine::new(dir.path().to_owned());
+        let (host, mut requests) = Host::channel();
+        let call = host.scope(engine.call(
+            "browser_session",
+            json!({"action":"transfer","session_id":"tab-1","target_node_id":"family-2"}),
+        ));
+        let broker = async {
+            requests
+                .recv()
+                .await
+                .unwrap()
+                .reply
+                .send(Ok(
+                    json!({"capabilities":[{"id":"relay/browser","kind":"browser-session"}]}),
+                ))
+                .unwrap();
+            let request = requests.recv().await.unwrap();
+            assert_eq!(request.params["arguments"]["action"], "handoff");
+            assert_eq!(request.params["arguments"]["browser_target_id"], "tab-1");
+            assert_eq!(request.params["arguments"]["target_node_id"], "family-2");
+            request
+                .reply
+                .send(Ok(json!({
+                    "status":"ok",
+                    "id":"tab-1",
+                    "node":"family-node",
+                    "cookies":[{"name":"sid","value":"private"}]
+                })))
+                .unwrap();
+        };
+        let (result, _) = tokio::join!(call, broker);
+        let result = result?;
+        assert_eq!(result["status"], "ok");
+        assert!(result.get("cookies").is_none());
+        assert_eq!(result["host_trace"]["kind"], "browser-session");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn browser_session_rejects_profile_changes_on_existing_sessions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let engine = Engine::new(dir.path().to_owned());
+        let error = engine
+            .call(
+                "browser_session",
+                json!({
+                    "action":"navigate",
+                    "session_id":"tab-1",
+                    "profile_id":"private"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().starts_with("invalid_arguments"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn browser_session_accepts_get_and_screenshot_actions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let engine = Engine::new(dir.path().to_owned());
+        let (host, mut requests) = Host::channel();
+        let call = host.scope(engine.call(
+            "browser_session",
+            json!({"action":"get","browser_target_id":"tab-1"}),
+        ));
+        let broker = async {
+            requests
+                .recv()
+                .await
+                .unwrap()
+                .reply
+                .send(Ok(
+                    json!({"capabilities":[{"id":"relay/browser","kind":"browser-session"}]}),
+                ))
+                .unwrap();
+            let request = requests.recv().await.unwrap();
+            assert_eq!(
+                request.params["arguments"],
+                json!({
+                    "action":"get",
+                    "session_id":"tab-1",
+                    "browser_target_id":"tab-1"
+                })
+            );
+            request
+                .reply
+                .send(Ok(
+                    json!({"status":"active","id":"tab-1","engine":"chromium_relay"}),
+                ))
+                .unwrap();
+        };
+        let (result, _) = tokio::join!(call, broker);
+        let result = result?;
+        assert_eq!(result["status"], "active");
+        assert_eq!(result["host_trace"]["status"], "ok");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn web_fetch_reuses_browser_session_for_rendered_reads() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let engine = Engine::new(dir.path().to_owned());
+        let (host, mut requests) = Host::channel();
+        let call = host.scope(engine.call(
+            "web_fetch",
+            json!({"url":"https://example.org/private","browser_target_id":"tab-7"}),
+        ));
+        let broker = async {
+            requests
+                .recv()
+                .await
+                .unwrap()
+                .reply
+                .send(Ok(
+                    json!({"capabilities":[{"id":"relay/browser","kind":"browser"}]}),
+                ))
+                .unwrap();
+            let request = requests.recv().await.unwrap();
+            assert_eq!(request.params["arguments"]["browser_target_id"], "tab-7");
+            request
+                .reply
+                .send(Ok(json!({
+                    "status":"ok",
+                    "url":"https://example.org/private",
+                    "title":"Private",
+                    "text":"Authenticated rendered text from the browser session.",
+                    "truncated":false
+                })))
+                .unwrap();
+        };
+        let (result, _) = tokio::join!(call, broker);
+        let result = result?;
+        assert_eq!(result["method"], "host_browser");
+        assert_eq!(
+            result["body"],
+            "Authenticated rendered text from the browser session."
+        );
+        Ok(())
+    }
+
     #[test]
     fn access_notices_are_distinct_from_normal_articles() {
         let doc = scraper::Html::parse_document("<form id='captcha'></form>");
@@ -659,6 +1121,18 @@ mod tests {
             content::access_issue(&empty, "Robot or human?"),
             Some("bot_blocked")
         );
+    }
+
+    #[test]
+    fn browser_session_results_do_not_expose_profile_material() {
+        let mut value = json!({
+            "id":"tab-1",
+            "cookies":[{"name":"sid","value":"private"}],
+            "nested":{"authorization":"Bearer private","api-key":"private","title":"Safe"},
+            "Cookie":"private"
+        });
+        redact_browser_session_value(&mut value);
+        assert_eq!(value, json!({"id":"tab-1","nested":{"title":"Safe"}}));
     }
 
     #[test]

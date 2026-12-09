@@ -61,18 +61,18 @@ pub fn host_attempt(
     cost_usd: Option<f64>,
 ) {
     let _ = TRAFFIC.try_with(|traffic| {
-        if let Ok(mut samples) = traffic.host.lock() {
-            if samples.len() < 8 {
-                samples.push(HostSample {
-                    capability: capability.to_owned(),
-                    kind,
-                    status,
-                    elapsed_ms: elapsed.as_millis().min(60_000) as i64,
-                    observed_at: jiff::Timestamp::now().as_second(),
-                    tokens,
-                    cost_usd,
-                });
-            }
+        if let Ok(mut samples) = traffic.host.lock()
+            && samples.len() < 8
+        {
+            samples.push(HostSample {
+                capability: capability.to_owned(),
+                kind,
+                status,
+                elapsed_ms: elapsed.as_millis().min(60_000) as i64,
+                observed_at: jiff::Timestamp::now().as_second(),
+                tokens,
+                cost_usd,
+            });
         }
     });
 }

@@ -706,6 +706,7 @@ impl Engine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn crawl_request(
         &self,
         job: &str,

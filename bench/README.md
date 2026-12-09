@@ -2,22 +2,28 @@
 
 语料覆盖 48 条中英文搜索、24 个阅读 URL、3 个允许练习采集的站点和 12 道证据题。搜索以可核对的官方链接为种子真值，阅读以正文片段和干扰片段为真值。爬取覆盖率以事先选定的目标页面为分母。样本和真值位于 [cases.json](cases.json)。
 
-[重点评分图（中文）](../docs/assets/bench/benchmark-scores.png) · [English chart](../docs/assets/bench/benchmark-scores.en.png) · [v0.29.4 发布版图表](../docs/assets/bench/v0.29.4-benchmark-scores.png)
+[重点评分图（中文）](../docs/assets/bench/v0.29.6-benchmark-scores.png) · [English chart](../docs/assets/bench/v0.29.6-benchmark-scores.en.png) · [高可用与 Relay 图（中文）](../docs/assets/bench/v0.29.6-ha-relay.png) · [v0.29.4 归档图表](../docs/assets/bench/v0.29.4-benchmark-scores.png)
 
-v0.29.4 的主表汇总了公网主集、官方文档搜索、扩展阅读、固定 HTML 和 PDF 的 520 条记录。主集搜索 nDCG@10 为 76.8%，DDGS 为 47.3%。主集阅读的片段召回均为 100%，DRJ 与 Crawl4AI 的噪声率分别为 4.2% 和 58.3%。官方文档集 Recall@10 分别为 95.8% 和 45.8%。 [首页评分对照](../README.md#公开评测)
+v0.29.6 全量回归在 Windows x64 上重跑了同一套公网主集、官方文档搜索、扩展阅读、固定 HTML 和 PDF 共 520 条记录，另含 14 个高可用与 Relay 场景共 70 次运行。主集搜索 DRJ 的 nDCG@10 为 76.7%、Recall@10 为 77.5%、可用率 100.0%；同轮 DDGS（Yahoo 后端）在 48 题中有 29 题无结果，其余 19 题未命中已判正例，nDCG@10 与 Recall@10 为 0.0%。官方文档 12 题上，DRJ 的 nDCG@10 为 96.8%、Recall@10 为 95.8%。 [首页评分对照](../README.md#公开评测)
+
+主集 24 页阅读中，DRJ 与 Crawl4AI 的正文片段召回均为 100.0%，噪声率分别为 4.2% 和 58.3%，P95 分别为 1,557 ms 和 10,597 ms；配对 24 页的估算 P50 Token 分别为 4,463 和 5,658。24 页 9 语言扩展阅读中，DRJ 与 Crawl4AI 的正文片段召回分别为 91.7% 和 72.9%，噪声率分别为 10.0% 和 85.0%，配对 23 页的估算 P50 Token 分别为 4,776 和 5,498（GNU GPL 页在两款工具上均失败或超时）。
+
+130 页固定 Mozilla Readability 离线归档上，DRJ 的正文精确率、召回率与 F1 分别为 86.6%、97.5% 和 90.4%（P50 18.99 ms、P95 183.57 ms），Crawl4AI 分别为 70.5%、98.7% 和 78.3%（P50 40.49 ms、P95 166.05 ms）。 [运行记录](data/readability/run.json) · [逐页结果](data/readability/samples.jsonl) · [汇总 CSV](data/readability/summary.csv)
+
+5 份 PDF 上双方正文片段召回均为 100.0%，DRJ 与 pypdf 的 P95 分别为 371 ms 和 8,786 ms。12 道公网自动研究题的证据 F1 为 70.6%、研究质量分为 88.3%；2 道 PDF 研究题的证据 F1 均为 90.0%、研究质量分均为 97.0%，页码召回在自动与指定 PDF 模式下分别为 0.0% 和 100.0%。高可用与 Relay 的 14 个场景共 70 次运行全部通过（P95 范围 138.0–254.0 ms）。 [高可用与 Relay 详细结果](USABILITY-RESULTS-20261209.md)
+
+<details>
+<summary>历史评测摘要</summary>
+
+v0.29.4 的主表汇总了公网主集、官方文档搜索、扩展阅读、固定 HTML 和 PDF 的 520 条记录。主集搜索 nDCG@10 为 76.8%，DDGS 为 47.3%。主集阅读的片段召回均为 100%，DRJ 与 Crawl4AI 的噪声率分别为 4.2% 和 58.3%。官方文档集 Recall@10 分别为 95.8% 和 45.8%。
 
 正文选择引入了 ZimaOS-Blue `webfetch.go` 的文本量、标点、链接密度和 DOM 线索打分。DRJ 优先采用可靠的 `main`、`article` 等容器，并用正文覆盖率约束密度候选，保留长文档的完整章节。阅读时去掉语言和栏目菜单，把维基百科的浮动资料框放在导语之后，保留表格内容。21 页相同 HTML 的回放中，DRJ 的片段召回从 88.1% 升到 97.6%，噪声率从 57.9% 降到 15.8%。
 
 24 页扩展阅读复测中，DRJ 的片段召回为 91.7%，Crawl4AI 为 72.9%。噪声率分别为 15.0% 和 85.0%。两篇维基百科的四个参考片段均由 DRJ 找回。双方均返回正文的 23 页中，Markdown 估算 P50 Token 分别为 4,776 和 5,498，P95 为 6,296 和 7,590。GNU GPL 页在两款工具上均超时。首轮发生 DNS 和浏览器连接失败，表格使用连接恢复后的全量复测结果。
 
-当前代码用发布评测的同一份 Mozilla 归档重跑了 130 页固定 HTML，输入和参考正文的逐页哈希均一致。页面外层主要增加链接时，DRJ 可以选择保留大部分正文的内层容器。相比 v0.29.4 发布结果，DRJ 正文精确率从 84.8% 升至 86.6%，召回均约 97.5%，F1 从 89.1% 升至 90.4%。11 页的评分发生变化，11 页的 F1 均提高。其中 iab-1 的正文召回从 97.70% 小幅降至 97.60%。 [运行记录](data/readability/run.json) · [逐页结果](data/readability/samples.jsonl) · [汇总 CSV](data/readability/summary.csv)
+v0.29.5 沿用发布评测的同一份 Mozilla 归档重跑了 130 页固定 HTML，输入和参考正文的逐页哈希均一致。相比 v0.29.4 发布结果，DRJ 正文精确率从 84.8% 升至 86.6%，召回均约 97.5%，F1 从 89.1% 升至 90.4%。
 
-发布评测的 5 份 PDF 均达到 100% 正文片段召回，DRJ 与 pypdf 的 P95 分别为 427 毫秒和 9,519 毫秒。两道 PDF 研究题的页码召回在自动与指定 PDF 模式下分别为 0% 和 100%。
-
-Mocon 安装包通过单句请求、PDF 页码与引文核验、授权浏览器回退。
-
-<details>
-<summary>历史评测摘要</summary>
+v0.29.4 发布评测的 5 份 PDF 均达到 100% 正文片段召回，DRJ 与 pypdf 的 P95 分别为 427 毫秒和 9,519 毫秒。两道 PDF 研究题的页码召回在自动与指定 PDF 模式下分别为 0% 和 100%。Mocon 安装包通过单句请求、PDF 页码与引文核验、授权浏览器回退。
 
 v0.29.3 的 520 条记录涵盖公网主集、官方文档搜索、扩展阅读、固定 HTML 和 PDF。主集搜索 nDCG@10 为 74.8%，DDGS 为 36.5%。本轮有一道中文 Git 查询在 Bing DNS 失败后的冷却期和 Brave 限流时返回空结果，DRJ 的搜索 P95 为 3.682 秒。主集阅读片段召回为 100%，自动研究证据 F1 为 68.0%。独立的 12 题官方文档集上，DRJ 的 Recall@10 为 95.8%，DDGS 为 25.0%。 [首页评分对照](../README.md#公开评测)
 
@@ -218,7 +224,9 @@ curl.exe -fL https://codeload.github.com/mozilla/readability/zip/ab4027a8b376697
 
 ```powershell
 & ./target/bench-venv/Scripts/python.exe -m pip install matplotlib==3.10.8 markdown-it-py==4.3.0
-& ./target/bench-venv/Scripts/python.exe bench/plot_scores.py README.md docs/assets/bench/benchmark-scores.png --version v0.29.4
-& ./target/bench-venv/Scripts/python.exe bench/plot_scores.py README.en.md docs/assets/bench/benchmark-scores.en.png --version v0.29.4
-& ./target/bench-venv/Scripts/python.exe bench/plot.py target/bench-run/summary.csv target/bench-run/scorecard.png --version v0.29.4
+& ./target/bench-venv/Scripts/python.exe bench/plot_scores.py README.md docs/assets/bench/v0.29.6-benchmark-scores.png --version v0.29.6
+& ./target/bench-venv/Scripts/python.exe bench/plot_scores.py README.en.md docs/assets/bench/v0.29.6-benchmark-scores.en.png --version v0.29.6
+& ./target/bench-venv/Scripts/python.exe bench/plot_ha_relay.py README.md docs/assets/bench/v0.29.6-ha-relay.png --version v0.29.6
+& ./target/bench-venv/Scripts/python.exe bench/plot_ha_relay.py README.en.md docs/assets/bench/v0.29.6-ha-relay.en.png --version v0.29.6
+& ./target/bench-venv/Scripts/python.exe bench/plot.py target/bench-run/summary.csv target/bench-run/scorecard.png --version v0.29.6
 ```

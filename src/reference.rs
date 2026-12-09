@@ -346,6 +346,7 @@ fn ietf_request(query: &str) -> Result<Option<Url>> {
     )?))
 }
 
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod tests {
     use super::*;
