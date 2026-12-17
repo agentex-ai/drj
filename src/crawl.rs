@@ -1,7 +1,6 @@
-use crate::store::{lock, validate_job_id};
+use crate::store::{CrawlProfileRecord, lock, validate_job_id};
 use crate::{Engine, content, health, net, store};
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -195,19 +194,23 @@ impl Engine {
                         (DEFAULT_INTERVAL_MS..=MAX_INTERVAL_MS).contains(&interval),
                         "invalid_arguments: interval_ms must be {DEFAULT_INTERVAL_MS}–{MAX_INTERVAL_MS}"
                     );
-                    db.execute(
-                        "INSERT INTO crawl_profiles(host,interval_ms) VALUES (?1,?2)
-                        ON CONFLICT(host) DO UPDATE SET interval_ms=excluded.interval_ms",
-                        params![host, interval],
-                    )?;
+                    let mut rec = db.get_crawl_profile(host)?.unwrap_or(CrawlProfileRecord {
+                        interval_ms: DEFAULT_INTERVAL_MS,
+                        ..Default::default()
+                    });
+                    rec.interval_ms = interval;
+                    db.set_crawl_profile(host, &rec)?;
                 }
-                let stats = db.query_row(
-                    "SELECT interval_ms, attempts, failures, body_bytes, last_http_status, observed_at
-                     FROM crawl_profiles WHERE host=?1", [host], |row| {
-                        Ok(json!({"interval_ms":row.get::<_,u32>(0)?,"attempts":row.get::<_,i64>(1)?,
-                            "failures":row.get::<_,i64>(2)?,"body_bytes":row.get::<_,i64>(3)?,
-                            "last_http_status":row.get::<_,Option<u16>>(4)?,"observed_at_unix":row.get::<_,Option<i64>>(5)?}))
-                    }).optional()?;
+                let stats = db.get_crawl_profile(host)?.map(|rec| {
+                    json!({
+                        "interval_ms": rec.interval_ms,
+                        "attempts": rec.attempts,
+                        "failures": rec.failures,
+                        "body_bytes": rec.body_bytes,
+                        "last_http_status": rec.last_http_status,
+                        "observed_at_unix": rec.observed_at,
+                    })
+                });
                 let mut profile = stats.unwrap_or_else(|| json!({"interval_ms":DEFAULT_INTERVAL_MS,"attempts":0,"failures":0,"body_bytes":0,"last_http_status":null,"observed_at_unix":null}));
                 profile["status"] = json!("ok");
                 profile["host"] = json!(host);
@@ -269,10 +272,7 @@ impl Engine {
                     checkpoint.catalog.seen.insert(url.clone());
                     checkpoint.catalog.queue.push_back((url, 0));
                 }
-                db.execute(
-                    "INSERT INTO crawls VALUES (?1,'paused',?2,NULL)",
-                    params![job, serde_json::to_string(&checkpoint)?],
-                )?;
+                db.insert_crawl(&job, "paused", &serde_json::to_string(&checkpoint)?)?;
                 self.start_worker(&job, None)?;
                 (job, 0, 0)
             }
@@ -286,7 +286,7 @@ impl Engine {
             }
             CrawlArgs::Pause { job_id } => {
                 validate_job_id(&job_id)?;
-                db.execute("UPDATE crawls SET state='paused',note='requested' WHERE id=?1 AND state='running'", [&job_id])?;
+                db.update_crawl_state(&job_id, &["running"], "paused", Some("requested"))?;
                 (job_id, 0, 0)
             }
             CrawlArgs::Resume { job_id, timeout_ms } => {
@@ -302,7 +302,7 @@ impl Engine {
             }
             CrawlArgs::Cancel { job_id } => {
                 validate_job_id(&job_id)?;
-                db.execute("UPDATE crawls SET state='cancelled',note=NULL WHERE id=?1 AND state IN ('paused','running')", [&job_id])?;
+                db.update_crawl_state(&job_id, &["paused", "running"], "cancelled", None)?;
                 (job_id, 0, 0)
             }
         };
@@ -382,15 +382,17 @@ impl Engine {
             return Ok(());
         }
         if let Some(timeout_ms) = timeout_ms {
-            let changed = store::open(&self.state)?.execute(
-                "UPDATE crawls SET checkpoint=json_set(checkpoint,'$.timeout_ms',?2)
-                 WHERE id=?1 AND state IN ('paused','running')",
-                params![job, timeout_ms as i64],
-            )?;
-            if changed == 0 {
+            let db = store::open(&self.state)?;
+            let Some(rec) = db.get_crawl(job)? else {
+                return Ok(());
+            };
+            if !matches!(rec.state.as_str(), "paused" | "running") {
                 return Ok(());
             }
+            let mut val: Value = serde_json::from_str(&rec.checkpoint)?;
+            val["timeout_ms"] = json!(timeout_ms);
             checkpoint.timeout_ms = Some(timeout_ms);
+            db.insert_crawl(job, &rec.state, &val.to_string())?;
         }
         if checkpoint
             .retry_until
@@ -408,8 +410,7 @@ impl Engine {
             return pause_before_start(&self.state, job, "retry_after");
         }
         let db = store::open(&self.state)?;
-        let changed = db.execute("UPDATE crawls SET state='running',note=NULL WHERE id=?1 AND state IN ('paused','running')", [job])?;
-        if changed == 0 {
+        if !db.update_crawl_state(job, &["paused", "running"], "running", None)? {
             return Ok(());
         }
         let engine = self.clone();
@@ -422,12 +423,8 @@ impl Engine {
                 if let Err(error) = engine.run_crawl(&job, checkpoint, deadline).await {
                     mark(&engine.state, &job, "paused", Some(&error.to_string()))?;
                 }
-                let (state, reason) = store::open(&engine.state)?.query_row(
-                    "SELECT state,note FROM crawls WHERE id=?1",
-                    [&job],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
-                )?;
-                Ok(json!({"status":state,"reason":reason}))
+                let rec = store::open(&engine.state)?.get_crawl(&job)?.context("job_not_found")?;
+                Ok(json!({"status":rec.state,"reason":rec.note}))
             })
             .await;
         });
@@ -723,12 +720,8 @@ impl Engine {
         let mut db = store::open(&self.state)?;
         let host = url.host_str().context("missing_crawl_host")?.to_owned();
         let interval = db
-            .query_row(
-                "SELECT interval_ms FROM crawl_profiles WHERE host=?1",
-                [&host],
-                |row| row.get::<_, u32>(0),
-            )
-            .optional()?
+            .get_crawl_profile(&host)?
+            .map(|p| p.interval_ms)
             .unwrap_or(DEFAULT_INTERVAL_MS);
         let allowance = (*remaining).min(net::MAX_BODY);
         let mut reserved = allowance;
@@ -752,22 +745,30 @@ impl Engine {
         let tx = db.transaction()?;
         store_body_budget(&tx, job, *remaining)?;
         if response.is_some() || reserved != allowance {
-            tx.execute("INSERT INTO crawl_profiles(host,attempts,failures,body_bytes,last_http_status,observed_at)
-            VALUES (?1,1,?2,?3,?4,?5) ON CONFLICT(host) DO UPDATE SET attempts=attempts+1,
-            failures=failures+excluded.failures, body_bytes=body_bytes+excluded.body_bytes,
-            last_http_status=excluded.last_http_status,observed_at=excluded.observed_at",
-            params![host,!success,(allowance-reserved) as i64,http,jiff::Timestamp::now().as_second()])?;
+            let mut rec = tx.get_crawl_profile(&host)?.unwrap_or(CrawlProfileRecord {
+                interval_ms: DEFAULT_INTERVAL_MS,
+                ..Default::default()
+            });
+            rec.attempts += 1;
+            if !success {
+                rec.failures += 1;
+            }
+            rec.body_bytes += (allowance - reserved) as i64;
+            rec.last_http_status = http.map(i64::from);
+            rec.observed_at = Some(jiff::Timestamp::now().as_second());
+            tx.set_crawl_profile(&host, &rec)?;
         }
         tx.commit()?;
         Ok(response)
     }
 }
 
-fn store_body_budget(db: &Connection, job: &str, remaining: usize) -> Result<()> {
-    db.execute(
-        "UPDATE crawls SET checkpoint=json_set(checkpoint, '$.remaining_body_bytes', ?2) WHERE id=?1",
-        params![job, remaining as i64],
-    )?;
+fn store_body_budget(db: &store::Db, job: &str, remaining: usize) -> Result<()> {
+    if let Some(rec) = db.get_crawl(job)? {
+        let mut val: Value = serde_json::from_str(&rec.checkpoint)?;
+        val["remaining_body_bytes"] = json!(remaining);
+        db.checkpoint_crawl(job, &val.to_string(), None, None)?;
+    }
     Ok(())
 }
 
@@ -911,82 +912,51 @@ fn retry_until(seconds: u64) -> i64 {
 }
 
 fn host_retry(state: &Path, url: &Url) -> Result<Option<i64>> {
-    Ok(store::open(state)?
-        .query_row(
-            "SELECT retry_until FROM crawl_hosts WHERE host=?1",
-            [url.host_str()],
-            |row| row.get(0),
-        )
-        .optional()?)
+    let Some(host) = url.host_str() else {
+        return Ok(None);
+    };
+    store::open(state)?.get_crawl_host_retry(host)
 }
 
 fn cool_host(state: &Path, url: &Url, until: i64) -> Result<()> {
-    store::open(state)?.execute(
-        "INSERT INTO crawl_hosts VALUES (?1, ?2)
-         ON CONFLICT(host) DO UPDATE SET retry_until=max(excluded.retry_until,retry_until)",
-        params![url.host_str(), until],
-    )?;
+    if let Some(host) = url.host_str() {
+        store::open(state)?.set_crawl_host_retry(host, until)?;
+    }
     Ok(())
 }
 
 fn cached_page(state: &Path, job: &str, url: &Url) -> Result<Option<CachedPage>> {
     store::open(state)?
-        .query_row(
-            "SELECT snapshot FROM crawl_pages WHERE job_id=?1 AND requested_url=?2",
-            params![job, url.as_str()],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
+        .get_crawl_page(job, url.as_str())?
         .map(|data| serde_json::from_str(&data).context("crawl_snapshot_invalid"))
         .transpose()
 }
 
 fn current_state(state: &Path, id: &str) -> Result<String> {
-    Ok(
-        store::open(state)?.query_row("SELECT state FROM crawls WHERE id=?1", [id], |row| {
-            row.get(0)
-        })?,
-    )
+    Ok(store::open(state)?
+        .get_crawl(id)?
+        .context("job_not_found")?
+        .state)
 }
 
 fn row(state: &Path, id: &str) -> Result<Option<(String, Checkpoint, Option<String>)>> {
-    let result = store::open(state)?
-        .query_row(
-            "SELECT state,checkpoint,note FROM crawls WHERE id=?1",
-            [id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            },
-        )
-        .optional()?;
-    result
-        .map(|(status, checkpoint, note)| -> Result<_> {
-            Ok((
-                status,
-                serde_json::from_str(&checkpoint).context("crawl_checkpoint_failed")?,
-                note,
-            ))
-        })
-        .transpose()
+    let Some(rec) = store::open(state)?.get_crawl(id)? else {
+        return Ok(None);
+    };
+    Ok(Some((
+        rec.state,
+        serde_json::from_str(&rec.checkpoint).context("crawl_checkpoint_failed")?,
+        rec.note,
+    )))
 }
 
 fn mark(state: &Path, id: &str, status: &str, note: Option<&str>) -> Result<()> {
-    store::open(state)?.execute(
-        "UPDATE crawls SET state=?2,note=?3 WHERE id=?1 AND state='running'",
-        params![id, status, note],
-    )?;
+    store::open(state)?.update_crawl_state(id, &["running"], status, note)?;
     Ok(())
 }
 
 fn pause_before_start(state: &Path, id: &str, note: &str) -> Result<()> {
-    store::open(state)?.execute(
-        "UPDATE crawls SET state='paused',note=?2 WHERE id=?1 AND state IN ('paused','running')",
-        params![id, note],
-    )?;
+    store::open(state)?.update_crawl_state(id, &["paused", "running"], "paused", Some(note))?;
     Ok(())
 }
 
@@ -997,10 +967,12 @@ fn checkpoint_store(
     status: &str,
     note: Option<&str>,
 ) -> Result<bool> {
-    Ok(store::open(state)?.execute(
-        "UPDATE crawls SET checkpoint=?2,state=?3,note=?4 WHERE id=?1 AND state='running'",
-        params![id, serde_json::to_string(checkpoint)?, status, note],
-    )? != 0)
+    store::open(state)?.checkpoint_crawl(
+        id,
+        &serde_json::to_string(checkpoint)?,
+        Some(status),
+        note,
+    )
 }
 
 fn commit_page(
@@ -1012,18 +984,11 @@ fn commit_page(
 ) -> Result<bool> {
     let mut db = store::open(state)?;
     let tx = db.transaction()?;
-    if tx.execute(
-        "UPDATE crawls SET checkpoint=?2 WHERE id=?1 AND state='running'",
-        params![id, serde_json::to_string(checkpoint)?],
-    )? == 0
-    {
+    if !tx.checkpoint_crawl(id, &serde_json::to_string(checkpoint)?, None, None)? {
         return Ok(false);
     }
     if let Some(page) = page {
-        tx.execute(
-            "INSERT INTO crawl_pages(job_id, requested_url, snapshot) VALUES (?1, ?2, ?3)",
-            params![id, url.as_str(), serde_json::to_string(page)?],
-        )?;
+        tx.append_crawl_page(id, url.as_str(), &serde_json::to_string(page)?)?;
     }
     tx.commit()?;
     Ok(true)
@@ -1094,7 +1059,17 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let engine = Engine::new(dir.path().to_owned());
         let db = store::open(dir.path())?;
-        db.execute("INSERT INTO crawl_profiles(host,attempts,failures,body_bytes,last_http_status) VALUES (?1,3,1,120,429)", ["docs.example.com"])?;
+        db.set_crawl_profile(
+            "docs.example.com",
+            &CrawlProfileRecord {
+                interval_ms: DEFAULT_INTERVAL_MS,
+                attempts: 3,
+                failures: 1,
+                body_bytes: 120,
+                last_http_status: Some(429),
+                observed_at: None,
+            },
+        )?;
         let profile = engine
             .call(
                 "web_crawl",
@@ -1239,10 +1214,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("remaining_body_bytes");
-        store::open(&engine.state)?.execute(
-            "INSERT INTO crawls VALUES (?1,'running',?2,NULL)",
-            params![job, legacy.to_string()],
-        )?;
+        store::open(&engine.state)?.insert_crawl(job, "running", &legacy.to_string())?;
         let first = lock(&engine.state, "job", job)?.unwrap();
         assert!(lock(&engine.state, "job", job)?.is_none());
         assert_eq!(engine.crawl_status(job, 0, 0)?["status"], "running");
@@ -1277,8 +1249,7 @@ mod tests {
             Some(&previous)
         )?);
         assert!(cached_page(&engine.state, job, &next)?.is_none());
-        store::open(&engine.state)?
-            .execute("UPDATE crawls SET state='running' WHERE id=?1", [job])?;
+        store::open(&engine.state)?.update_crawl_state(job, &["paused", "running"], "running", None)?;
         assert!(commit_page(
             &engine.state,
             job,

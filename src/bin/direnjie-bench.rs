@@ -114,6 +114,26 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string(&result)?);
             return Ok(());
         }
+        "extract-pdf" => {
+            ensure!(
+                args.next().is_none(),
+                "extract-pdf reads raw PDF bytes from stdin"
+            );
+            let result = drj::benchmark_read_pdf(std::io::stdin()).await?;
+            println!("{}", serde_json::to_string(&result)?);
+            return Ok(());
+        }
+        "offline-bench" => {
+            let iters = args
+                .next()
+                .map(|v| v.parse::<usize>())
+                .transpose()?
+                .unwrap_or(200);
+            ensure!(args.next().is_none(), "usage: direnjie-bench offline-bench [ITERS]");
+            let result = drj::benchmark_offline_features(iters).await?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            return Ok(());
+        }
         _ => {}
     }
     if mode == "--help" || mode.is_empty() {

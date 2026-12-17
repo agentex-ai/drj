@@ -4,87 +4,399 @@ use crate::{
     wire_slice,
 };
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs::{File, OpenOptions, TryLockError},
-    io::Write,
+    io::{BufRead, BufReader, Write},
     ops::Range,
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
     time::Duration,
 };
 use url::Url;
 
-pub fn open(state: &Path) -> Result<Connection> {
+static READ_CACHE: OnceLock<Mutex<HashMap<(PathBuf, String), String>>> = OnceLock::new();
+
+fn read_cache() -> &'static Mutex<HashMap<(PathBuf, String), String>> {
+    READ_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[derive(Clone)]
+pub struct Db {
+    pub state: PathBuf,
+    staged: Option<std::sync::Arc<Mutex<Vec<(PathBuf, Vec<u8>)>>>>,
+}
+
+impl Db {
+    pub fn commit(self) -> Result<()> {
+        if let Some(staged) = self.staged {
+            let items = std::mem::take(&mut *staged.lock().unwrap_or_else(|e| e.into_inner()));
+            for (path, bytes) in items {
+                if !path.exists() {
+                    write_atomic(&path, &bytes)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn open(state: &Path) -> Result<Db> {
     open_with_timeout(state, Duration::from_secs(3))
 }
 
-pub(crate) fn open_with_timeout(state: &Path, timeout: Duration) -> Result<Connection> {
+pub(crate) fn open_with_timeout(state: &Path, _timeout: Duration) -> Result<Db> {
     std::fs::create_dir_all(state)?;
-    let db = Connection::open(state.join("web.sqlite3"))?;
-    db.busy_timeout(timeout)?;
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS sources(
-            id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, body TEXT NOT NULL, metadata TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS read_cache(
-            key TEXT PRIMARY KEY, entry TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS reference_cache(
-            key TEXT PRIMARY KEY, requested_at INTEGER NOT NULL, entry TEXT
-        );
-        CREATE TABLE IF NOT EXISTS crawls(
-            id TEXT PRIMARY KEY, state TEXT NOT NULL, checkpoint TEXT NOT NULL, note TEXT
-        );
-        CREATE TABLE IF NOT EXISTS remote_crawls(
-            id TEXT PRIMARY KEY, checkpoint TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS research_jobs(
-            id TEXT PRIMARY KEY, state TEXT NOT NULL, checkpoint TEXT NOT NULL, note TEXT
-        );
-        CREATE TABLE IF NOT EXISTS monitors(
-            url TEXT PRIMARY KEY, baseline TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS crawl_pages(
-            job_id TEXT NOT NULL, requested_url TEXT NOT NULL, snapshot TEXT NOT NULL,
-            PRIMARY KEY(job_id, requested_url)
-        );
-        CREATE TABLE IF NOT EXISTS crawl_hosts(
-            host TEXT PRIMARY KEY, retry_until INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS crawl_profiles(
-            host TEXT PRIMARY KEY, interval_ms INTEGER NOT NULL DEFAULT 1000,
-            attempts INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,
-            body_bytes INTEGER NOT NULL DEFAULT 0, last_http_status INTEGER, observed_at INTEGER
-        );
-        CREATE TABLE IF NOT EXISTS runtime_health(
-            operation TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL,
-            calls INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL, requests INTEGER NOT NULL,
-            body_bytes INTEGER NOT NULL, cache_hits INTEGER NOT NULL, revalidations INTEGER NOT NULL,
-            PRIMARY KEY(operation, status, reason)
-        );
-        CREATE TABLE IF NOT EXISTS host_health(
-            kind TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL,
-            elapsed_ms INTEGER NOT NULL, with_tokens INTEGER NOT NULL, tokens INTEGER NOT NULL,
-            PRIMARY KEY(kind, status)
-        );
-        CREATE TABLE IF NOT EXISTS host_calls(
-            id INTEGER PRIMARY KEY AUTOINCREMENT, capability TEXT NOT NULL, kind TEXT NOT NULL,
-            status TEXT NOT NULL, elapsed_ms INTEGER NOT NULL, observed_at INTEGER NOT NULL,
-            tokens INTEGER, cost_usd REAL
-        );
-        CREATE TABLE IF NOT EXISTS host_cost(
-            id INTEGER PRIMARY KEY CHECK(id=1), reported INTEGER NOT NULL, total_usd REAL NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS search_health(
-            provider TEXT PRIMARY KEY, attempts INTEGER NOT NULL, failures INTEGER NOT NULL,
-            streak INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL, last_status TEXT NOT NULL,
-            observed_at INTEGER NOT NULL, cooldown_until INTEGER NOT NULL
-        );",
-    )?;
-    Ok(db)
+    Ok(Db {
+        state: state.to_path_buf(),
+        staged: None,
+    })
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = path.parent().context("missing_parent_dir")?;
+    std::fs::create_dir_all(dir)?;
+    for attempt in 0..4 {
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(bytes)?;
+        match tmp.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(err)
+                if attempt < 3 && err.error.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => return Err(err.error).context("atomic_write_failed"),
+        }
+    }
+    Ok(())
+}
+
+fn read_opt(path: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct StoredSource {
+    sha256: String,
+    body: String,
+    metadata: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct JobRecord {
+    pub state: String,
+    pub checkpoint: String,
+    pub note: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CrawlPageLine {
+    requested_url: String,
+    snapshot: String,
+}
+
+#[derive(Deserialize, Serialize, Default)]
+pub struct CrawlProfileRecord {
+    pub interval_ms: u32,
+    pub attempts: i64,
+    pub failures: i64,
+    pub body_bytes: i64,
+    pub last_http_status: Option<i64>,
+    pub observed_at: Option<i64>,
+}
+
+impl Db {
+    pub fn transaction(&mut self) -> Result<Db> {
+        Ok(Db {
+            state: self.state.clone(),
+            staged: Some(std::sync::Arc::new(Mutex::new(Vec::new()))),
+        })
+    }
+
+    pub fn cancel_research_job(&self, id: &str) -> Result<bool> {
+        let path = self.state.join("research_jobs").join(format!("{id}.json"));
+        let Some(raw) = read_opt(&path)? else {
+            return Ok(false);
+        };
+        let mut rec: JobRecord = serde_json::from_str(&raw)?;
+        if !matches!(rec.state.as_str(), "paused" | "running") {
+            return Ok(false);
+        }
+        rec.state = "cancelled".into();
+        rec.note = None;
+        write_atomic(&path, serde_json::to_string(&rec)?.as_bytes())?;
+        Ok(true)
+    }
+
+    pub fn start_research_job(&self, id: &str) -> Result<bool> {
+        let path = self.state.join("research_jobs").join(format!("{id}.json"));
+        let Some(raw) = read_opt(&path)? else {
+            return Ok(false);
+        };
+        let mut rec: JobRecord = serde_json::from_str(&raw)?;
+        if !matches!(rec.state.as_str(), "paused" | "running") {
+            return Ok(false);
+        }
+        rec.state = "running".into();
+        rec.note = None;
+        write_atomic(&path, serde_json::to_string(&rec)?.as_bytes())?;
+        Ok(true)
+    }
+
+    pub fn get_monitor(&self, url: &str) -> Result<Option<String>> {
+        read_opt(&self.state.join("monitors").join(format!("{}.json", hash(url.as_bytes()))))
+    }
+
+    pub fn set_monitor(&self, url: &str, baseline_json: &str) -> Result<()> {
+        write_atomic(
+            &self.state.join("monitors").join(format!("{}.json", hash(url.as_bytes()))),
+            baseline_json.as_bytes(),
+        )
+    }
+
+    pub fn get_remote_crawl(&self, id: &str) -> Result<Option<String>> {
+        read_opt(&self.state.join("remote_crawls").join(format!("{id}.json")))
+    }
+
+    pub fn set_remote_crawl(&self, id: &str, checkpoint_json: &str) -> Result<()> {
+        write_atomic(
+            &self.state.join("remote_crawls").join(format!("{id}.json")),
+            checkpoint_json.as_bytes(),
+        )
+    }
+
+    pub fn delete_remote_crawl(&self, id: &str) -> Result<()> {
+        let p = self.state.join("remote_crawls").join(format!("{id}.json"));
+        match std::fs::remove_file(p) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn get_research_job(&self, id: &str) -> Result<Option<JobRecord>> {
+        let Some(raw) = read_opt(&self.state.join("research_jobs").join(format!("{id}.json")))? else {
+            return Ok(None);
+        };
+        Ok(Some(serde_json::from_str(&raw)?))
+    }
+
+    pub fn insert_research_job(&self, id: &str, state: &str, checkpoint_json: &str) -> Result<()> {
+        let rec = JobRecord {
+            state: state.to_owned(),
+            checkpoint: checkpoint_json.to_owned(),
+            note: None,
+        };
+        write_atomic(
+            &self.state.join("research_jobs").join(format!("{id}.json")),
+            serde_json::to_string(&rec)?.as_bytes(),
+        )
+    }
+
+    pub fn mark_research_job(&self, id: &str, status: &str, note: Option<&str>) -> Result<()> {
+        let path = self.state.join("research_jobs").join(format!("{id}.json"));
+        let Some(raw) = read_opt(&path)? else {
+            return Ok(());
+        };
+        let mut rec: JobRecord = serde_json::from_str(&raw)?;
+        if rec.state == "running" {
+            rec.state = status.to_owned();
+            rec.note = note.map(str::to_owned);
+            write_atomic(&path, serde_json::to_string(&rec)?.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    pub fn persist_research_job(&self, id: &str, checkpoint_json: &str) -> Result<bool> {
+        let path = self.state.join("research_jobs").join(format!("{id}.json"));
+        let Some(raw) = read_opt(&path)? else {
+            return Ok(false);
+        };
+        let mut rec: JobRecord = serde_json::from_str(&raw)?;
+        if rec.state != "running" {
+            return Ok(false);
+        }
+        rec.checkpoint = checkpoint_json.to_owned();
+        write_atomic(&path, serde_json::to_string(&rec)?.as_bytes())?;
+        Ok(true)
+    }
+
+    pub fn get_crawl(&self, id: &str) -> Result<Option<JobRecord>> {
+        let Some(raw) = read_opt(&self.state.join("crawls").join(format!("{id}.json")))? else {
+            return Ok(None);
+        };
+        Ok(Some(serde_json::from_str(&raw)?))
+    }
+
+    pub fn insert_crawl(&self, id: &str, state: &str, checkpoint_json: &str) -> Result<()> {
+        let rec = JobRecord {
+            state: state.to_owned(),
+            checkpoint: checkpoint_json.to_owned(),
+            note: None,
+        };
+        write_atomic(
+            &self.state.join("crawls").join(format!("{id}.json")),
+            serde_json::to_string(&rec)?.as_bytes(),
+        )
+    }
+
+    pub fn update_crawl_state(
+        &self,
+        id: &str,
+        allowed_states: &[&str],
+        new_state: &str,
+        note: Option<&str>,
+    ) -> Result<bool> {
+        let path = self.state.join("crawls").join(format!("{id}.json"));
+        let Some(raw) = read_opt(&path)? else {
+            return Ok(false);
+        };
+        let mut rec: JobRecord = serde_json::from_str(&raw)?;
+        if !allowed_states.contains(&rec.state.as_str()) {
+            return Ok(false);
+        }
+        rec.state = new_state.to_owned();
+        rec.note = note.map(str::to_owned);
+        write_atomic(&path, serde_json::to_string(&rec)?.as_bytes())?;
+        Ok(true)
+    }
+
+    pub fn checkpoint_crawl(
+        &self,
+        id: &str,
+        checkpoint_json: &str,
+        new_state: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<bool> {
+        let path = self.state.join("crawls").join(format!("{id}.json"));
+        let Some(raw) = read_opt(&path)? else {
+            return Ok(false);
+        };
+        let mut rec: JobRecord = serde_json::from_str(&raw)?;
+        if rec.state != "running" {
+            return Ok(false);
+        }
+        rec.checkpoint = checkpoint_json.to_owned();
+        if let Some(st) = new_state {
+            rec.state = st.to_owned();
+            rec.note = note.map(str::to_owned);
+        }
+        write_atomic(&path, serde_json::to_string(&rec)?.as_bytes())?;
+        Ok(true)
+    }
+
+    pub fn append_crawl_page(&self, id: &str, requested_url: &str, snapshot_json: &str) -> Result<()> {
+        let dir = self.state.join("crawls");
+        std::fs::create_dir_all(&dir)?;
+        let lock_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(format!("{id}.pages.lock")))?;
+        lock_file.lock()?;
+        let path = dir.join(format!("{id}.pages.jsonl"));
+        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let line = serde_json::to_string(&CrawlPageLine {
+            requested_url: requested_url.to_owned(),
+            snapshot: snapshot_json.to_owned(),
+        })?;
+        writeln!(file, "{line}")?;
+        file.flush()?;
+        lock_file.unlock()?;
+        Ok(())
+    }
+
+    pub fn get_crawl_page(&self, id: &str, requested_url: &str) -> Result<Option<String>> {
+        let path = self.state.join("crawls").join(format!("{id}.pages.jsonl"));
+        let file = match File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let reader = BufReader::new(file);
+        let mut found = None;
+        for line in reader.lines() {
+            let line = line?;
+            if let Ok(item) = serde_json::from_str::<CrawlPageLine>(&line)
+                && item.requested_url == requested_url
+            {
+                found = Some(item.snapshot);
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn get_crawl_host_retry(&self, host: &str) -> Result<Option<i64>> {
+        let path = self
+            .state
+            .join("crawl_hosts")
+            .join(format!("{}.json", hash(host.as_bytes())));
+        let Some(raw) = read_opt(&path)? else {
+            return Ok(None);
+        };
+        let v: Value = serde_json::from_str(&raw)?;
+        Ok(v["retry_until"].as_i64())
+    }
+
+    pub fn set_crawl_host_retry(&self, host: &str, until: i64) -> Result<()> {
+        let path = self
+            .state
+            .join("crawl_hosts")
+            .join(format!("{}.json", hash(host.as_bytes())));
+        let prev = self.get_crawl_host_retry(host)?.unwrap_or(0);
+        let next = prev.max(until);
+        write_atomic(&path, json!({"retry_until": next}).to_string().as_bytes())
+    }
+
+    pub fn get_crawl_profile(&self, host: &str) -> Result<Option<CrawlProfileRecord>> {
+        let path = self
+            .state
+            .join("crawl_profiles")
+            .join(format!("{}.json", hash(host.as_bytes())));
+        let Some(raw) = read_opt(&path)? else {
+            return Ok(None);
+        };
+        Ok(Some(serde_json::from_str(&raw)?))
+    }
+
+    pub fn set_crawl_profile(&self, host: &str, profile: &CrawlProfileRecord) -> Result<()> {
+        let path = self
+            .state
+            .join("crawl_profiles")
+            .join(format!("{}.json", hash(host.as_bytes())));
+        write_atomic(&path, serde_json::to_string(profile)?.as_bytes())
+    }
+
+    #[cfg(test)]
+    pub fn corrupt_source_metadata(&self, id: &str) -> Result<()> {
+        let path = self.state.join("sources").join(format!("{}.json", id.to_ascii_lowercase()));
+        if let Some(raw) = read_opt(&path)? {
+            let mut s: StoredSource = serde_json::from_str(&raw)?;
+            s.metadata = "{}".into();
+            write_atomic(&path, serde_json::to_string(&s)?.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn corrupt_source_body(&self, id: &str) -> Result<()> {
+        let path = self.state.join("sources").join(format!("{}.json", id.to_ascii_lowercase()));
+        if let Some(raw) = read_opt(&path)? {
+            let mut s: StoredSource = serde_json::from_str(&raw)?;
+            s.body = "changed".into();
+            write_atomic(&path, serde_json::to_string(&s)?.as_bytes())?;
+        }
+        Ok(())
+    }
 }
 
 pub fn lock(state: &Path, category: &str, id: &str) -> Result<Option<File>> {
@@ -149,7 +461,7 @@ impl Snapshot {
 }
 
 pub fn save(
-    db: &Connection,
+    db: &Db,
     requested: &Url,
     page: &Page,
     reading: &Reading,
@@ -200,22 +512,18 @@ pub struct CachedRead {
 }
 
 impl CachedRead {
-    pub fn lookup(db: &Connection, key: &str) -> Result<Option<(String, Self)>> {
-        Ok(db
-            .query_row("SELECT entry FROM read_cache WHERE key=?1", [key], |row| {
-                row.get::<_, String>(0)
-            })
-            .optional()?
-            .and_then(|entry| {
-                serde_json::from_str(&entry)
-                    .ok()
-                    .map(|saved| (entry, saved))
-            }))
+    pub fn lookup(db: &Db, key: &str) -> Result<Option<(String, Self)>> {
+        let entry = read_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(db.state.clone(), key.to_owned()))
+            .cloned();
+        Ok(entry.and_then(|raw| serde_json::from_str(&raw).ok().map(|s| (raw, s))))
     }
 
     pub fn snapshot(
         &self,
-        db: &Connection,
+        db: &Db,
         requested: &Url,
         page: &Page,
     ) -> Option<(Snapshot, Validators)> {
@@ -235,27 +543,55 @@ impl CachedRead {
         .then_some((snapshot, validators))
     }
 
-    pub fn replace(&self, db: &mut Connection, key: &str) -> Result<()> {
-        // ponytail: bound the lookup index by insertion order. Evidence remains addressable by ID.
-        let tx = db.transaction()?;
-        tx.execute(
-            "INSERT OR REPLACE INTO read_cache VALUES (?1,?2)",
-            params![key, serde_json::to_string(self)?],
-        )?;
-        tx.execute("DELETE FROM read_cache WHERE rowid <= (SELECT rowid FROM read_cache ORDER BY rowid DESC LIMIT 1 OFFSET 512)", [])?;
-        tx.commit()?;
+    pub fn replace(&self, db: &mut Db, key: &str) -> Result<()> {
+        let mut cache = read_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(
+            (db.state.clone(), key.to_owned()),
+            serde_json::to_string(self)?,
+        );
+        Ok(())
+    }
+
+    pub fn update_if_match(&self, db: &Db, key: &str, expected: &str) -> Result<()> {
+        let mut cache = read_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let map_key = (db.state.clone(), key.to_owned());
+        if cache.get(&map_key).is_some_and(|v| v == expected) {
+            cache.insert(map_key, serde_json::to_string(self)?);
+        }
+        Ok(())
+    }
+
+    pub fn remove_if_match(db: &Db, key: &str, expected: &str) -> Result<()> {
+        let mut cache = read_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let map_key = (db.state.clone(), key.to_owned());
+        if cache.get(&map_key).is_some_and(|v| v == expected) {
+            cache.remove(&map_key);
+        }
         Ok(())
     }
 }
 
-pub fn save_snapshot(db: &Connection, body: &str, metadata: &Value) -> Result<Source> {
+pub fn save_snapshot(db: &Db, body: &str, metadata: &Value) -> Result<Source> {
     let sha256 = hash(body.as_bytes());
-    let metadata = metadata.to_string();
-    let id = snapshot_id(&sha256, &metadata);
-    db.execute(
-        "INSERT OR IGNORE INTO sources VALUES (?1, ?2, ?3, ?4)",
-        params![id, sha256, body, metadata],
-    )?;
+    let metadata_str = metadata.to_string();
+    let id = snapshot_id(&sha256, &metadata_str);
+    let path = db.state.join("sources").join(format!("{id}.json"));
+    if !path.exists() {
+        let stored = StoredSource {
+            sha256: sha256.clone(),
+            body: body.to_owned(),
+            metadata: metadata_str,
+        };
+        let bytes = serde_json::to_vec(&stored)?;
+        if let Some(staged) = &db.staged {
+            staged.lock().unwrap_or_else(|e| e.into_inner()).push((path, bytes));
+        } else {
+            write_atomic(&path, &bytes)?;
+        }
+    }
     Ok(Source { id, sha256 })
 }
 
@@ -271,33 +607,25 @@ pub fn validate_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn load(db: &Connection, id: &str) -> Result<Option<Snapshot>> {
+pub fn load(db: &Db, id: &str) -> Result<Option<Snapshot>> {
     validate_id(id)?;
-    let Some((sha256, body, metadata)) = db
-        .query_row(
-            "SELECT sha256,body,metadata FROM sources WHERE id=?1",
-            [id.to_ascii_lowercase()],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            },
-        )
-        .optional()?
-    else {
+    let path = db
+        .state
+        .join("sources")
+        .join(format!("{}.json", id.to_ascii_lowercase()));
+    let Some(raw) = read_opt(&path)? else {
         return Ok(None);
     };
+    let stored: StoredSource = serde_json::from_str(&raw)?;
     ensure!(
-        hash(body.as_bytes()) == sha256
-            && id.eq_ignore_ascii_case(&snapshot_id(&sha256, &metadata)),
+        hash(stored.body.as_bytes()) == stored.sha256
+            && id.eq_ignore_ascii_case(&snapshot_id(&stored.sha256, &stored.metadata)),
         "snapshot_integrity_failed"
     );
-    let metadata = serde_json::from_str(&metadata).context("snapshot_metadata_failed")?;
+    let metadata = serde_json::from_str(&stored.metadata).context("snapshot_metadata_failed")?;
     Ok(Some(Snapshot {
-        sha256,
-        body,
+        sha256: stored.sha256,
+        body: stored.body,
         metadata,
     }))
 }
@@ -349,7 +677,6 @@ pub fn evidence(
         body.is_char_boundary(offset),
         "invalid_arguments: offset must be a UTF-8 byte boundary in the snapshot"
     );
-    // Keep escaped markup and control characters within the same MCP budget as plain text.
     let text = wire_slice(&body[offset..], 16_000, 22_000);
     let end = offset + text.len();
     Ok(

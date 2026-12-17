@@ -1,9 +1,11 @@
+mod browser_install;
 mod content;
 mod crawl;
 mod evidence;
 mod extract;
 mod health;
 mod host;
+mod media;
 mod monitor;
 mod net;
 mod pdf;
@@ -14,14 +16,13 @@ mod store;
 mod task;
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
 pub use content::render_worker;
 pub use host::{EXTENSION as HOST_CAPABILITIES_EXTENSION, Host, Request as HostRequest};
-pub use net::web_url;
+pub use net::{warmup as warmup_net, web_url};
 pub use pdf::worker as pdf_worker;
 
 #[doc(hidden)]
@@ -60,6 +61,268 @@ pub async fn benchmark_read_html(reader: impl std::io::Read) -> Result<Value> {
     }))
 }
 
+#[doc(hidden)]
+pub async fn benchmark_read_pdf(mut reader: impl std::io::Read) -> Result<Value> {
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    let started = std::time::Instant::now();
+    match pdf::read(&bytes).await {
+        Ok(text) => Ok(json!({
+            "status": "ok",
+            "page_count": text.page_count,
+            "chars": text.body.len(),
+            "truncated": text.truncated,
+            "elapsed_us": started.elapsed().as_micros(),
+        })),
+        Err(err) => Ok(json!({
+            "status": "error",
+            "reason": err.reason(),
+            "elapsed_us": started.elapsed().as_micros(),
+        })),
+    }
+}
+
+#[doc(hidden)]
+pub async fn benchmark_offline_features(iterations: usize) -> Result<Value> {
+    let iters = iterations.max(1);
+
+    // 1. SiteAdapter structured extraction (Bilibili TimedText XML + Zhihu js-initialData + Next.js __NEXT_DATA__)
+    let bili_xml = r#"<?xml version="1.0" encoding="utf-8"?><transcript><text start="0.5" dur="2.1">Hello Direnjie benchmark</text><text start="3.0" dur="1.8">Pure Rust SiteAdapter subtitle test</text></transcript>"#;
+    let yt_xml = r#"<?xml version="1.0" encoding="utf-8"?><timedtext format="3"><body><p t="500" d="2000"><s>YouTube</s><s> subtitle</s></p></body></timedtext>"#;
+    let zhihu_html = r#"<html><head><title>知乎测试</title></head><body><script id="js-initialData" type="text/json">{"initialState":{"entities":{"questions":{"1":{"title":"Rust 异步性能优化","detail":"使用 tokio 并发抓取与内存缓存。"}},"answers":{"1":{"content":"<p>通过移除 SQLite 与启用 LTO，体积与延迟大幅下降。</p>","voteupCount":128}}}}}</script></body></html>"#;
+    let xhs_html = r#"<html><head><title>小红书测试</title></head><body><script>window.__INITIAL_STATE__={"note":{"noteDetailMap":{"abc":{"note":{"title":"Rust 并发实践","desc":"零配置开箱即用体验分享","user":{"nickname":"orca"}}}}}}</script></body></html>"#;
+    let reddit_json = r#"[{"data":{"children":[{"data":{"title":"Reddit Rust Thread","selftext":"Pure Rust JSON adapter benchmark","score":42}}]}},{"data":{"children":[{"data":{"author":"alice","body":"Fast and clean!"}}]}}]"#;
+    let hn_json = r#"{"id":1,"title":"Show HN: DiRenJie v0.29.7","url":"https://example.org","score":120,"text":"Lightweight Rust web agent"}"#;
+    let next_html = r#"<html><body><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"article":{"title":"Next.js Hydration Benchmark","body":"Fast structured extraction without headless browser."}}}}</script></body></html>"#;
+
+    let site_pages = [
+        net::Page {
+            url: url::Url::parse("https://www.bilibili.com/video/BV1xx411c7mD")?,
+            status: 200,
+            content_type: "text/xml".into(),
+            text: Some(bili_xml.into()),
+            pdf: None,
+            truncated: false,
+            retrieved_at: String::new(),
+            retry_after: None,
+            redirects: vec![],
+            validators: Default::default(),
+            conditional_request: false,
+        },
+        net::Page {
+            url: url::Url::parse("https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ")?,
+            status: 200,
+            content_type: "text/xml".into(),
+            text: Some(yt_xml.into()),
+            pdf: None,
+            truncated: false,
+            retrieved_at: String::new(),
+            retry_after: None,
+            redirects: vec![],
+            validators: Default::default(),
+            conditional_request: false,
+        },
+        net::Page {
+            url: url::Url::parse("https://www.zhihu.com/question/1")?,
+            status: 200,
+            content_type: "text/html".into(),
+            text: Some(zhihu_html.into()),
+            pdf: None,
+            truncated: false,
+            retrieved_at: String::new(),
+            retry_after: None,
+            redirects: vec![],
+            validators: Default::default(),
+            conditional_request: false,
+        },
+        net::Page {
+            url: url::Url::parse("https://www.xiaohongshu.com/explore/abc")?,
+            status: 200,
+            content_type: "text/html".into(),
+            text: Some(xhs_html.into()),
+            pdf: None,
+            truncated: false,
+            retrieved_at: String::new(),
+            retry_after: None,
+            redirects: vec![],
+            validators: Default::default(),
+            conditional_request: false,
+        },
+        net::Page {
+            url: url::Url::parse("https://www.reddit.com/r/rust/comments/1/test.json")?,
+            status: 200,
+            content_type: "application/json".into(),
+            text: Some(reddit_json.into()),
+            pdf: None,
+            truncated: false,
+            retrieved_at: String::new(),
+            retry_after: None,
+            redirects: vec![],
+            validators: Default::default(),
+            conditional_request: false,
+        },
+        net::Page {
+            url: url::Url::parse("https://hacker-news.firebaseio.com/v0/item/1.json")?,
+            status: 200,
+            content_type: "application/json".into(),
+            text: Some(hn_json.into()),
+            pdf: None,
+            truncated: false,
+            retrieved_at: String::new(),
+            retry_after: None,
+            redirects: vec![],
+            validators: Default::default(),
+            conditional_request: false,
+        },
+        net::Page {
+            url: url::Url::parse("https://example.org/post")?,
+            status: 200,
+            content_type: "text/html".into(),
+            text: Some(next_html.into()),
+            pdf: None,
+            truncated: false,
+            retrieved_at: String::new(),
+            retry_after: None,
+            redirects: vec![],
+            validators: Default::default(),
+            conditional_request: false,
+        },
+    ];
+    let site_started = std::time::Instant::now();
+    let mut site_bytes = 0usize;
+    for i in 0..iters {
+        let reading = content::read(&site_pages[i % site_pages.len()]).await?;
+        site_bytes += reading.body.as_deref().map_or(0, str::len);
+    }
+    let site_us = site_started.elapsed().as_micros();
+
+    // 2. Pure-Rust 48kHz stereo WAV -> 16kHz mono resampling + 45s segment planning (10s synthetic WAV per iter)
+    let sample_rate = 48_000u32;
+    let channels = 2u16;
+    let total_frames = sample_rate as usize * 10;
+    let data_bytes = (total_frames * channels as usize * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * channels as u32 * 2).to_le_bytes());
+    wav.extend_from_slice(&(channels * 2).to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    for i in 0..total_frames {
+        let v = ((i % 100) as i16) * 100;
+        wav.extend_from_slice(&v.to_le_bytes());
+        wav.extend_from_slice(&(-v).to_le_bytes());
+    }
+
+    let wav_iters = (iters / 10).max(5);
+    let wav_started = std::time::Instant::now();
+    let mut wav_out_bytes = 0usize;
+    for _ in 0..wav_iters {
+        let mono = media::decode_wav_to_16k_mono(&wav)?;
+        let _segs = media::plan_audio_segments(180, 45);
+        let encoded = media::encode_16k_mono_wav(&mono);
+        wav_out_bytes += encoded.len();
+    }
+    let wav_us = wav_started.elapsed().as_micros();
+
+    // 3. Zero-SQLite in-memory cache + atomic JSON/JSONL store
+    let tmp = tempfile::tempdir()?;
+    let db = store::open(tmp.path())?;
+    let meta = json!({
+        "url": "https://example.org/bench",
+        "title": "Bench",
+        "status": 200,
+    });
+    let store_started = std::time::Instant::now();
+    let store_iters = (iters / 2).max(20);
+    for i in 0..store_iters {
+        let body = format!("Snapshot body #{i} for zero-SQLite JSONL store benchmark.");
+        let src = store::save_snapshot(&db, &body, &meta)?;
+        let loaded = store::load(&db, &src.id)?;
+        ensure!(loaded.is_some(), "snapshot missing");
+    }
+    let store_us = store_started.elapsed().as_micros();
+
+    // 4. Domestic CN 4-engine HTML parsing + dynamic Top-3 health ranking
+    let cn_fixtures = [
+        (
+            "baidu_cn",
+            url::Url::parse("https://www.baidu.com/s?wd=rust")?,
+            r#"<html><body><div class="result c-container"><h3><a href="https://www.rust-lang.org/">Rust 语言官网</a></h3><div class="c-abstract">安全并发的系统编程语言。</div></div><div class="result c-container"><h3><a href="https://doc.rust-lang.org/">Rust 官方文档</a></h3><div class="c-abstract">Cargo 与标准库参考。</div></div></body></html>"#,
+        ),
+        (
+            "sogou_cn",
+            url::Url::parse("https://www.sogou.com/web?query=rust")?,
+            r#"<html><body><div class="vrwrap"><h3 class="vr-title"><a href="https://crates.io/">crates.io 仓库</a></h3><p class="str_info">Rust 包管理中心。</p></div></body></html>"#,
+        ),
+        (
+            "so360_cn",
+            url::Url::parse("https://www.so.com/s?q=rust")?,
+            r#"<html><body><li class="res-list"><h3 class="res-title"><a href="https://tokio.rs/">Tokio 异步运行时</a></h3><p class="res-desc">Rust 高性能网络运行时。</p></li></body></html>"#,
+        ),
+        (
+            "toutiao_cn",
+            url::Url::parse("https://so.toutiao.com/search?keyword=rust")?,
+            r#"<html><body><div class="result-content"><h3><a href="https://example.org/rust-cn">Rust 中文社区实践</a></h3><p class="abstract">并发抓取与零配置部署。</p></div></body></html>"#,
+        ),
+    ];
+    let cn_started = std::time::Instant::now();
+    let mut cn_hits_total = 0usize;
+    let providers = ["baidu_cn", "sogou_cn", "so360_cn", "toutiao_cn"];
+    for i in 0..iters {
+        let (engine, base, html) = &cn_fixtures[i % cn_fixtures.len()];
+        cn_hits_total += search::html_hits(engine, base, html).len();
+        let _ranked = health::rank_providers(tmp.path(), &providers);
+    }
+    let cn_us = cn_started.elapsed().as_micros();
+
+    // 5. Downloader 8-way chunk planning (256 MB)
+    let dl_started = std::time::Instant::now();
+    let mut dl_chunks_total = 0usize;
+    for _ in 0..iters {
+        dl_chunks_total += browser_install::plan_chunks(256 * 1024 * 1024, 8).len();
+    }
+    let dl_us = dl_started.elapsed().as_micros();
+
+    Ok(json!({
+        "site_adapter": {
+            "iterations": iters,
+            "total_us": site_us,
+            "avg_us": site_us as f64 / iters as f64,
+            "output_bytes": site_bytes,
+        },
+        "media_wav_16k_mono_10s": {
+            "iterations": wav_iters,
+            "total_us": wav_us,
+            "avg_us": wav_us as f64 / wav_iters as f64,
+            "output_bytes": wav_out_bytes,
+        },
+        "store_jsonl_snapshot": {
+            "iterations": store_iters,
+            "total_us": store_us,
+            "avg_us": store_us as f64 / store_iters as f64,
+        },
+        "domestic_cn_parser_and_ranking": {
+            "iterations": iters,
+            "total_us": cn_us,
+            "avg_us": cn_us as f64 / iters as f64,
+            "hits_parsed": cn_hits_total,
+        },
+        "downloader_chunk_planner": {
+            "iterations": iters,
+            "total_us": dl_us,
+            "avg_us": dl_us as f64 / iters as f64,
+            "chunks_planned": dl_chunks_total,
+        }
+    }))
+}
+
 pub const TOOL_NAMES: [&str; 14] = [
     "web_task",
     "web_search",
@@ -86,7 +349,8 @@ pub struct Engine {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SearchArgs {
-    query: String,
+    query: Option<String>,
+    queries: Option<Vec<String>>,
     locale: Option<String>,
     limit: Option<usize>,
     source_domain: Option<String>,
@@ -171,11 +435,12 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "web_search",
-            "Find public sources when someone needs links or starting points. Search the web, news, academic work, images, videos, or public discussions. Open the original source before quoting it.",
-            json!({"query":query,"locale":locale,"limit":{"type":"integer","minimum":1,"maximum":10},
+            "Find public sources when someone needs links or starting points. Search the web, news, academic work, images, videos, or public discussions. Supports a single query or up to 8 concurrent queries. Open the original source before quoting it.",
+            json!({"query":query,"queries":{"type":"array","items":{"type":"string","minLength":1,"maxLength":500},"minItems":1,"maxItems":8,"description":"Optional list of 1-8 queries to execute concurrently"},
+                "locale":locale,"limit":{"type":"integer","minimum":1,"maximum":10},
                 "category":{"type":"string","enum":["web","news","academic","images","videos","social"]},
                 "source_domain":{"type":"string","description":"Limit web search results to this domain and its subdomains"},"host_budget":host_budget}),
-            &["query"],
+            &[],
         ),
         tool(
             "web_fetch",
@@ -359,16 +624,48 @@ impl Engine {
                     (1..=10).contains(&limit),
                     "invalid_arguments: limit must be 1–10"
                 );
-                let mut query = args.query;
-                if let Some(domain) = args.source_domain {
+                let domain_suffix = if let Some(domain) = args.source_domain {
                     ensure!(
-                        args.category == search::Category::Web && !query.trim().is_empty(),
+                        args.category == search::Category::Web,
                         "invalid_arguments: a source domain requires a web search topic"
                     );
-                    query.push_str(&format!(" site:{}", net::source_domain(&domain)?));
+                    Some(format!(" site:{}", net::source_domain(&domain)?))
+                } else {
+                    None
+                };
+                match (args.query, args.queries) {
+                    (Some(mut query), None) => {
+                        if let Some(suffix) = domain_suffix {
+                            ensure!(
+                                !query.trim().is_empty(),
+                                "invalid_arguments: a source domain requires a web search topic"
+                            );
+                            query.push_str(&suffix);
+                        }
+                        self.search(&query, args.locale.as_deref(), limit, args.category)
+                            .await
+                    }
+                    (None, Some(mut queries)) => {
+                        ensure!(
+                            (1..=8).contains(&queries.len()),
+                            "invalid_arguments: provide 1–8 queries in queries"
+                        );
+                        if let Some(suffix) = domain_suffix {
+                            for query in &mut queries {
+                                ensure!(
+                                    !query.trim().is_empty(),
+                                    "invalid_arguments: a source domain requires a web search topic"
+                                );
+                                query.push_str(&suffix);
+                            }
+                        }
+                        self.search_batch(queries, args.locale.as_deref(), limit, args.category)
+                            .await
+                    }
+                    _ => anyhow::bail!(
+                        "invalid_arguments: provide either query or queries (not both)"
+                    ),
                 }
-                self.search(&query, args.locale.as_deref(), limit, args.category)
-                    .await
             }
             "web_fetch" => {
                 let args: FetchArgs = argument(args)?;
@@ -687,10 +984,7 @@ impl Engine {
         if let Some((entry, mut saved)) = cached {
             if let Some((snapshot, validators)) = saved.snapshot(&db, &url, &page) {
                 saved.validators = validators;
-                db.execute(
-                    "UPDATE read_cache SET entry=?3 WHERE key=?1 AND entry=?2",
-                    params![key, entry, serde_json::to_string(&saved)?],
-                )?;
+                saved.update_if_match(&db, &key, &entry)?;
                 health::cache_hit();
                 let mut output = reading_json(
                     &saved.source_id,
@@ -703,10 +997,7 @@ impl Engine {
                 output["timing"] = json!({"fetch_ms":fetch_ms,"extract_ms":0});
                 return Ok(output);
             }
-            db.execute(
-                "DELETE FROM read_cache WHERE key=?1 AND entry=?2",
-                params![key, entry],
-            )?;
+            store::CachedRead::remove_if_match(&db, &key, &entry)?;
             if page.status == 304 {
                 page = tokio::time::timeout_at(deadline, net::fetch_conditional(url.clone(), None))
                     .await
@@ -748,7 +1039,7 @@ impl Engine {
 }
 
 fn read_output(
-    db: &Connection,
+    db: &store::Db,
     requested: &url::Url,
     page: &net::Page,
     reading: &content::Reading,
@@ -932,10 +1223,7 @@ mod tests {
         page.validators = net::Validators::from_headers(&headers);
         assert!(saved.snapshot(&db, &url, &page).is_none());
         page.validators = Default::default();
-        db.execute(
-            "UPDATE sources SET body='changed' WHERE id=?1",
-            [&saved.source_id],
-        )?;
+        db.corrupt_source_body(&saved.source_id)?;
         assert!(saved.snapshot(&db, &url, &page).is_none());
         Ok(())
     }

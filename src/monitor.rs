@@ -1,6 +1,5 @@
 use crate::{Engine, content, health, net, store};
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
@@ -100,19 +99,14 @@ impl Engine {
     }
 }
 
-fn baseline(db: &Connection, url: &Url) -> Result<Option<Baseline>> {
-    db.query_row(
-        "SELECT baseline FROM monitors WHERE url=?1",
-        [url.as_str()],
-        |row| row.get::<_, String>(0),
-    )
-    .optional()?
-    .map(|data| serde_json::from_str(&data).context("monitor_baseline_invalid"))
-    .transpose()
+fn baseline(db: &store::Db, url: &Url) -> Result<Option<Baseline>> {
+    db.get_monitor(url.as_str())?
+        .map(|data| serde_json::from_str(&data).context("monitor_baseline_invalid"))
+        .transpose()
 }
 
 fn record(
-    db: &mut Connection,
+    db: &mut store::Db,
     url: &Url,
     page: &net::Page,
     reading: Option<&content::Reading>,
@@ -195,13 +189,8 @@ fn record(
     Ok(saved.output(status, url, Some(page.status)))
 }
 
-fn write_baseline(db: &Connection, url: &Url, saved: &Baseline) -> Result<()> {
-    db.execute(
-        "INSERT INTO monitors(url, baseline) VALUES (?1, ?2)
-        ON CONFLICT(url) DO UPDATE SET baseline=excluded.baseline",
-        params![url.as_str(), serde_json::to_string(saved)?],
-    )?;
-    Ok(())
+fn write_baseline(db: &store::Db, url: &Url, saved: &Baseline) -> Result<()> {
+    db.set_monitor(url.as_str(), &serde_json::to_string(saved)?)
 }
 
 #[cfg(test)]

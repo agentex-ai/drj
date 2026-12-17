@@ -1,17 +1,21 @@
 use crate::{
     content, net,
     search::{self, Hit},
-    store, wire_slice,
+    wire_slice,
 };
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params};
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashSet, ops::Range, path::Path, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+};
 use url::Url;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct CachedCatalog {
     pub target: Url,
     pub validators: net::Validators,
@@ -19,8 +23,15 @@ pub(crate) struct CachedCatalog {
     fresh_until: i64,
 }
 
+static CATALOG_CACHE: OnceLock<Mutex<HashMap<(PathBuf, String), (i64, Option<CachedCatalog>)>>> =
+    OnceLock::new();
+
+fn catalog_cache() -> &'static Mutex<HashMap<(PathBuf, String), (i64, Option<CachedCatalog>)>> {
+    CATALOG_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub(crate) struct CatalogCache {
-    db: Connection,
+    state: PathBuf,
     key: Url,
     requested_at: i64,
     pub previous: Option<CachedCatalog>,
@@ -29,19 +40,15 @@ pub(crate) struct CatalogCache {
 impl CatalogCache {
     pub fn open(state: &Path, url: &Url) -> Result<Self> {
         let requested_at = i64::try_from(jiff::Timestamp::now().as_nanosecond())?;
-        let db = store::open_with_timeout(state, Duration::from_millis(100))?;
-        let previous = db
-            .query_row(
-                "SELECT entry FROM reference_cache WHERE key=?1",
-                [url.as_str()],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .optional()?
-            .flatten()
-            .and_then(|entry| serde_json::from_str::<CachedCatalog>(&entry).ok())
-            .filter(|entry| entry.target.origin() == url.origin());
+        let previous = catalog_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(state.to_path_buf(), url.as_str().to_owned()))
+            .and_then(|(_, entry)| entry.as_ref())
+            .filter(|entry| entry.target.origin() == url.origin())
+            .cloned();
         Ok(Self {
-            db,
+            state: state.to_path_buf(),
             key: url.clone(),
             requested_at,
             previous,
@@ -61,30 +68,33 @@ impl CatalogCache {
     }
 
     pub fn write(&self, target: &Url, validators: &net::Validators, hits: &[Hit]) -> Result<()> {
-        // ponytail: only a fixed set of query-free public catalogs use this table.
-        // Bound each entry and introduce LRU if these catalogs become configurable.
-        let entry = if let Some(ttl) = validators.catalog_ttl()
+        let mut cache = catalog_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let map_key = (self.state.clone(), self.key.as_str().to_owned());
+        if let Some((prev_ts, _)) = cache.get(&map_key)
+            && self.requested_at < *prev_ts
+        {
+            return Ok(());
+        }
+        let next_entry = if let Some(ttl) = validators.catalog_ttl()
             && (ttl != 0 || !validators.is_empty())
             && !hits.is_empty()
         {
-            let entry = serde_json::to_string(&CachedCatalog {
+            let entry = CachedCatalog {
                 target: target.clone(),
                 validators: validators.clone(),
                 hits: hits.to_vec(),
                 fresh_until: jiff::Timestamp::now()
                     .as_second()
                     .saturating_add(ttl as i64),
-            })?;
-            (entry.len() <= 2 * net::MAX_BODY).then_some(entry)
+            };
+            (serde_json::to_string(&entry)?.len() <= 2 * net::MAX_BODY).then_some(entry)
         } else {
             None
         };
-        self.db.execute(
-            "INSERT INTO reference_cache VALUES (?1,?2,?3)
-             ON CONFLICT(key) DO UPDATE SET requested_at=excluded.requested_at,entry=excluded.entry
-             WHERE excluded.requested_at>=reference_cache.requested_at",
-            params![self.key.as_str(), self.requested_at, entry],
-        )?;
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.insert(map_key, (self.requested_at, next_entry));
         Ok(())
     }
 }

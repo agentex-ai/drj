@@ -234,6 +234,50 @@ impl Engine {
         Ok(result)
     }
 
+    pub(super) async fn search_batch(
+        &self,
+        queries: Vec<String>,
+        locale: Option<&str>,
+        limit: usize,
+        category: Category,
+    ) -> Result<Value> {
+        let started = Instant::now();
+        ensure!(
+            (1..=8).contains(&queries.len()),
+            "invalid_arguments: provide 1–8 queries in queries"
+        );
+        let mut tasks = JoinSet::new();
+        for (index, query) in queries.into_iter().enumerate() {
+            let engine = self.clone();
+            let locale = locale.map(str::to_owned);
+            tasks.spawn(health::inherit(host::inherit(async move {
+                let outcome = engine
+                    .search(&query, locale.as_deref(), limit, category)
+                    .await;
+                (index, query, outcome)
+            })));
+        }
+        let mut ordered = vec![Value::Null; tasks.len()];
+        while let Some(joined) = tasks.join_next().await {
+            let (index, query, outcome) = joined?;
+            ordered[index] = match outcome {
+                Ok(value) => value,
+                Err(error) => json!({
+                    "query": query,
+                    "status": "error",
+                    "error": error.to_string(),
+                }),
+            };
+        }
+        Ok(json!({
+            "count": ordered.len(),
+            "results": ordered,
+            "timing": {
+                "total_ms": started.elapsed().as_millis(),
+            }
+        }))
+    }
+
     async fn web_sources(
         &self,
         query: &str,
@@ -252,16 +296,57 @@ impl Engine {
                 ("count", "10"),
             ],
         )?;
-        let duck_market = format!("{region}-{language}");
-        let duck = Url::parse_with_params(
-            "https://html.duckduckgo.com/html/",
-            &[("q", query), ("kl", duck_market.as_str())],
-        )?;
         let reference = reference::request(query, language, region)?;
         let has_reference = reference.is_some();
-        let sources = [("bing", bing), ("duckduckgo", duck)]
-            .into_iter()
-            .chain(reference);
+        let mut sources: Vec<(&'static str, Url)> = Vec::new();
+        if language == "zh" {
+            let candidates = [
+                ("bing", bing),
+                (
+                    "baidu_cn",
+                    Url::parse_with_params(
+                        "https://www.baidu.com/s",
+                        &[("wd", query), ("rn", "10")],
+                    )?,
+                ),
+                (
+                    "sogou_cn",
+                    Url::parse_with_params(
+                        "https://www.sogou.com/web",
+                        &[("query", query), ("num", "10")],
+                    )?,
+                ),
+                (
+                    "so360_cn",
+                    Url::parse_with_params("https://www.so.com/s", &[("q", query)])?,
+                ),
+                (
+                    "toutiao_cn",
+                    Url::parse_with_params(
+                        "https://so.toutiao.com/search",
+                        &[("keyword", query), ("pd", "synthesis")],
+                    )?,
+                ),
+            ];
+            let names: Vec<&'static str> = candidates.iter().map(|(n, _)| *n).collect();
+            let ordered = health::rank_providers(&self.state, &names);
+            for name in ordered.into_iter().take(3) {
+                if let Some((_, url)) = candidates.iter().find(|(n, _)| *n == name) {
+                    sources.push((name, url.clone()));
+                }
+            }
+        } else {
+            sources.push(("bing", bing));
+            let duck_market = format!("{region}-{language}");
+            let duck = Url::parse_with_params(
+                "https://html.duckduckgo.com/html/",
+                &[("q", query), ("kl", duck_market.as_str())],
+            )?;
+            sources.push(("duckduckgo", duck));
+        }
+        if let Some(ref_source) = reference {
+            sources.push(ref_source);
+        }
         let mut providers = Vec::new();
         let mut pending = Vec::new();
         for (provider, url) in sources {
@@ -294,7 +379,7 @@ impl Engine {
         let (completed, backup_result, hedged) = delayed_backup(
             primary.as_mut(),
             backup.as_mut(),
-            Duration::from_millis(if has_reference { 2_600 } else { 1_500 }),
+            Duration::from_millis(if has_reference || language == "zh" { 1_200 } else { 600 }),
         )
         .await;
         let (mut attempts, mut pools): (Vec<_>, Vec<_>) = completed
@@ -303,19 +388,23 @@ impl Engine {
             .map(|((attempt, hits), provider)| (attempt, (provider, hits)))
             .unzip();
         let in_scope = |hit: &&Hit| net::in_domain(&hit.0, scope);
-        let reference_available = pools
-            .get(2)
-            .is_some_and(|(_, hits)| hits.iter().any(|hit| in_scope(&hit)));
+        let reference_available = pools.iter().any(|(provider, hits)| {
+            provider.ends_with("_docs") && hits.iter().any(|hit| in_scope(&hit))
+        });
         let early = attempts
             .iter()
             .any(|attempt| attempt["status"] == "search_cutoff");
         let relevant = |hit: &Hit| in_scope(&hit) && relevance(&hit.0, &hit.1, &hit.2, terms) > 0.0;
+        let has_secondary_hit = pools
+            .iter()
+            .skip(1)
+            .any(|(_, hits)| hits.iter().any(|hit| in_scope(&hit)));
         if !reference_available
             && (!enough_hits(
                 pools.iter().flat_map(|(_, hits)| hits).filter(in_scope),
                 terms,
                 limit,
-            ) || !pools[1].1.iter().any(|hit| in_scope(&hit)))
+            ) || !has_secondary_hit)
             && (!early || backup_result.is_some())
         {
             let (mut outcome, hits) = match backup_result {
@@ -356,67 +445,152 @@ impl Engine {
         language: &str,
     ) -> Result<SearchSources> {
         let budget = Duration::from_secs(8);
-        let (coverage, provider, url) = match category {
+        match category {
             Category::News => {
-                let (wiki, feed) = if language == "zh" {
-                    (
-                        "zh.wikinews.org",
-                        "https://feeds.bbci.co.uk/zhongwen/simp/rss.xml",
-                    )
+                if language == "zh" {
+                    let (
+                        (kr_status, kr_hits),
+                        (it_status, it_hits),
+                        (sspai_status, sspai_hits),
+                        (wiki_status, wiki_hits),
+                        (bbc_status, bbc_hits),
+                    ) = tokio::join!(
+                        self.search_attempt("36kr_rss", Url::parse("https://36kr.com/feed")?, budget),
+                        self.search_attempt("ithome_rss", Url::parse("https://www.ithome.com/rss/")?, budget),
+                        self.search_attempt("sspai_rss", Url::parse("https://sspai.com/feed")?, budget),
+                        self.search_attempt("wikinews", wiki_search("zh.wikinews.org", query, "0")?, budget),
+                        self.search_attempt("bbc_rss", Url::parse("https://feeds.bbci.co.uk/zhongwen/simp/rss.xml")?, budget),
+                    );
+                    Ok((
+                        "zh_news_feeds",
+                        vec![kr_status, it_status, sspai_status, wiki_status, bbc_status],
+                        vec![
+                            ("36kr_rss", kr_hits),
+                            ("ithome_rss", it_hits),
+                            ("sspai_rss", sspai_hits),
+                            ("wikinews", wiki_hits),
+                            ("bbc_rss", bbc_hits),
+                        ],
+                    ))
                 } else {
-                    ("en.wikinews.org", "https://feeds.bbci.co.uk/news/rss.xml")
-                };
-                let ((wiki_status, wiki_hits), (bbc_status, bbc_hits)) = tokio::join!(
-                    self.search_attempt("wikinews", wiki_search(wiki, query, "0")?, budget),
-                    self.search_attempt("bbc_rss", Url::parse(feed)?, budget)
-                );
-                return Ok((
-                    "bbc_wikinews",
-                    vec![wiki_status, bbc_status],
-                    vec![("wikinews", wiki_hits), ("bbc_rss", bbc_hits)],
-                ));
+                    let ((wiki_status, wiki_hits), (bbc_status, bbc_hits), (ars_status, ars_hits)) =
+                        tokio::join!(
+                            self.search_attempt("wikinews", wiki_search("en.wikinews.org", query, "0")?, budget),
+                            self.search_attempt("bbc_rss", Url::parse("https://feeds.bbci.co.uk/news/rss.xml")?, budget),
+                            self.search_attempt("arstechnica_rss", Url::parse("https://feeds.arstechnica.com/arstechnica/index")?, budget),
+                        );
+                    Ok((
+                        "news_feeds",
+                        vec![wiki_status, bbc_status, ars_status],
+                        vec![
+                            ("wikinews", wiki_hits),
+                            ("bbc_rss", bbc_hits),
+                            ("arstechnica_rss", ars_hits),
+                        ],
+                    ))
+                }
             }
-            Category::Academic => (
-                "scholarly_metadata",
-                "crossref",
-                Url::parse_with_params(
+            Category::Academic => {
+                let crossref_url = Url::parse_with_params(
                     "https://api.crossref.org/works",
                     &[
                         ("query.bibliographic", query),
                         ("rows", "10"),
                         ("select", "title,DOI,URL,container-title"),
                     ],
-                )?,
-            ),
-            Category::Images => (
-                "wikimedia_commons",
-                "commons",
-                wiki_search(
+                )?;
+                let openalex_url = Url::parse_with_params(
+                    "https://api.openalex.org/works",
+                    &[("search", query), ("per-page", "10")],
+                )?;
+                let arxiv_query = format!("all:{query}");
+                let arxiv_url = Url::parse_with_params(
+                    "https://export.arxiv.org/api/query",
+                    &[
+                        ("search_query", arxiv_query.as_str()),
+                        ("start", "0"),
+                        ("max_results", "10"),
+                    ],
+                )?;
+                let ((cr_s, cr_h), (oa_s, oa_h), (ax_s, ax_h)) = tokio::join!(
+                    self.search_attempt("crossref", crossref_url, budget),
+                    self.search_attempt("openalex", openalex_url, budget),
+                    self.search_attempt("arxiv", arxiv_url, budget),
+                );
+                Ok((
+                    "scholarly_metadata",
+                    vec![cr_s, oa_s, ax_s],
+                    vec![("crossref", cr_h), ("openalex", oa_h), ("arxiv", ax_h)],
+                ))
+            }
+            Category::Images => {
+                let url = wiki_search(
                     "commons.wikimedia.org",
                     &format!("{query} filetype:bitmap"),
                     "6",
-                )?,
-            ),
-            Category::Videos => (
-                "peertube",
-                "sepiasearch",
-                Url::parse_with_params(
+                )?;
+                let (attempt, hits) = self.search_attempt("commons", url, budget).await;
+                Ok(("wikimedia_commons", vec![attempt], vec![("commons", hits)]))
+            }
+            Category::Videos => {
+                let sepia_url = Url::parse_with_params(
                     "https://sepiasearch.org/api/v1/search/videos",
                     &[("search", query), ("count", "10")],
-                )?,
-            ),
-            Category::Social => (
-                "hacker_news",
-                "hn_algolia",
-                Url::parse_with_params(
+                )?;
+                if language == "zh" {
+                    let bili_url = Url::parse_with_params(
+                        "https://api.bilibili.com/x/web-interface/search/type",
+                        &[("search_type", "video"), ("keyword", query), ("page", "1")],
+                    )?;
+                    let ((bili_s, bili_h), (sepia_s, sepia_h)) = tokio::join!(
+                        self.search_attempt("bilibili_video", bili_url, budget),
+                        self.search_attempt("sepiasearch", sepia_url, budget),
+                    );
+                    Ok((
+                        "video_search",
+                        vec![bili_s, sepia_s],
+                        vec![("bilibili_video", bili_h), ("sepiasearch", sepia_h)],
+                    ))
+                } else {
+                    let (attempt, hits) = self.search_attempt("sepiasearch", sepia_url, budget).await;
+                    Ok(("peertube", vec![attempt], vec![("sepiasearch", hits)]))
+                }
+            }
+            Category::Social => {
+                let hn_url = Url::parse_with_params(
                     "https://hn.algolia.com/api/v1/search",
                     &[("query", query), ("tags", "story"), ("hitsPerPage", "10")],
-                )?,
-            ),
+                )?;
+                let gh_url = Url::parse_with_params(
+                    "https://api.github.com/search/repositories",
+                    &[("q", query), ("sort", "stars"), ("per_page", "10")],
+                )?;
+                if language == "zh" {
+                    let v2ex_url = Url::parse("https://www.v2ex.com/api/topics/hot.json")?;
+                    let ((v2_s, v2_h), (gh_s, gh_h), (hn_s, hn_h)) = tokio::join!(
+                        self.search_attempt("v2ex_hot", v2ex_url, budget),
+                        self.search_attempt("github_repos", gh_url, budget),
+                        self.search_attempt("hn_algolia", hn_url, budget),
+                    );
+                    Ok((
+                        "zh_community",
+                        vec![v2_s, gh_s, hn_s],
+                        vec![("v2ex_hot", v2_h), ("github_repos", gh_h), ("hn_algolia", hn_h)],
+                    ))
+                } else {
+                    let ((hn_s, hn_h), (gh_s, gh_h)) = tokio::join!(
+                        self.search_attempt("hn_algolia", hn_url, budget),
+                        self.search_attempt("github_repos", gh_url, budget),
+                    );
+                    Ok((
+                        "community_discussions",
+                        vec![hn_s, gh_s],
+                        vec![("hn_algolia", hn_h), ("github_repos", gh_h)],
+                    ))
+                }
+            }
             Category::Web => unreachable!(),
-        };
-        let (attempt, hits) = self.search_attempt(provider, url, budget).await;
-        Ok((coverage, vec![attempt], vec![(provider, hits)]))
+        }
     }
 
     async fn search_attempt(&self, name: &str, url: Url, budget: Duration) -> SearchAttempt {
@@ -522,14 +696,14 @@ async fn collect_primary(
         {
             // ponytail: fixed grace for strong title matches or a verified catalog
             // lookup. Recalibrate with trace data if more provider types are added.
-            let floor_ms = if providers.len() == 3 && outcomes[2].is_none() {
-                2_500
-            } else {
-                1_500
-            };
+            let waiting_reference = providers
+                .iter()
+                .enumerate()
+                .any(|(i, p)| p.ends_with("_docs") && outcomes[i].is_none());
+            let floor_ms = if waiting_reference { 1_200 } else { 350 };
             cutoff = Some(
                 (started + Duration::from_millis(floor_ms))
-                    .max(Deadline::now() + Duration::from_millis(650)),
+                    .max(Deadline::now() + Duration::from_millis(150)),
             );
         }
     }
@@ -680,7 +854,9 @@ async fn attempt(
         let hits = match name {
             _ if page.reason().is_some() || page.truncated => None,
             "brave_web" => Some(brave_hits(&page.url, raw).await),
-            "bing" | "duckduckgo" => Some(html_hits(name, &page.url, raw)),
+            "bing" | "duckduckgo" | "baidu_cn" | "sogou_cn" | "so360_cn" | "toutiao_cn" => {
+                Some(html_hits(name, &page.url, raw))
+            }
             _ if name.ends_with("_docs") => reference::hits(name, &page),
             _ => catalog_hits(name, &page),
         };
@@ -716,13 +892,27 @@ async fn attempt(
                 if page.truncated {
                     return "response_over_limit";
                 }
-                if !matches!(name, "bing" | "duckduckgo" | "brave_web") && hits.is_some() {
+                if !matches!(
+                    name,
+                    "bing"
+                        | "duckduckgo"
+                        | "brave_web"
+                        | "baidu_cn"
+                        | "sogou_cn"
+                        | "so360_cn"
+                        | "toutiao_cn"
+                ) && hits.is_some()
+                {
                     return "empty";
                 }
                 if html.contains("anomaly-modal")
                     || html.contains("b_captcha")
                     || html.contains("challenge-form")
                     || html.contains("brave-captcha")
+                    || html.contains("wappass.baidu.com")
+                    || html.contains("百度安全验证")
+                    || html.contains("antispider")
+                    || html.contains("验证码")
                 {
                     return "challenge";
                 } else if html.contains("b_no") || html.contains("no-results") {
@@ -748,20 +938,28 @@ async fn attempt(
     (trace, hits)
 }
 
+fn sel(slot: &'static std::sync::OnceLock<Selector>, css: &str) -> &'static Selector {
+    slot.get_or_init(|| Selector::parse(css).unwrap())
+}
+
 async fn brave_hits(base: &Url, raw: &str) -> Vec<Hit> {
+    static ROW: std::sync::OnceLock<Selector> = std::sync::OnceLock::new();
+    static TITLE: std::sync::OnceLock<Selector> = std::sync::OnceLock::new();
+    static ANCHOR: std::sync::OnceLock<Selector> = std::sync::OnceLock::new();
+    static SUMMARY: std::sync::OnceLock<Selector> = std::sync::OnceLock::new();
     let mut pending = JoinSet::new();
     let hits: Vec<_> = {
         let doc = Html::parse_document(raw);
-        let row = Selector::parse(".snippet[data-type=web]").unwrap();
-        let title = Selector::parse(".search-snippet-title").unwrap();
-        let anchor = Selector::parse("a.l1[href]").unwrap();
-        let summary = Selector::parse(".generic-snippet .content").unwrap();
-        doc.select(&row)
+        let row = sel(&ROW, ".snippet[data-type=web]");
+        let title = sel(&TITLE, ".search-snippet-title");
+        let anchor = sel(&ANCHOR, "a.l1[href]");
+        let summary = sel(&SUMMARY, ".generic-snippet .content");
+        doc.select(row)
             .filter_map(|result| {
-                let url = net::link(base, result.select(&anchor).next()?.attr("href")?)?;
-                let title = compact(result.select(&title).next()?.text());
+                let url = net::link(base, result.select(anchor).next()?.attr("href")?)?;
+                let title = compact(result.select(title).next()?.text());
                 let snippet = result
-                    .select(&summary)
+                    .select(summary)
                     .next()
                     .map(|node| compact(node.text()))
                     .unwrap_or_default();
@@ -794,27 +992,57 @@ async fn brave_hits(base: &Url, raw: &str) -> Vec<Hit> {
 }
 
 fn brave_destination(base: &Url, html: &str) -> Option<Url> {
+    static DEST: std::sync::OnceLock<Selector> = std::sync::OnceLock::new();
     let doc = Html::parse_document(html);
-    let destination = Selector::parse("a.destination[href]").unwrap();
-    net::link(base, doc.select(&destination).next()?.attr("href")?)
+    let destination = sel(&DEST, "a.destination[href]");
+    net::link(base, doc.select(destination).next()?.attr("href")?)
 }
 
-fn html_hits(name: &str, base: &Url, source: &str) -> Vec<Hit> {
+pub(crate) fn html_hits(name: &str, base: &Url, source: &str) -> Vec<Hit> {
+    static BING_SEL: std::sync::OnceLock<(Selector, Selector, Selector)> = std::sync::OnceLock::new();
+    static BAIDU_SEL: std::sync::OnceLock<(Selector, Selector, Selector)> = std::sync::OnceLock::new();
+    static SOGOU_SEL: std::sync::OnceLock<(Selector, Selector, Selector)> = std::sync::OnceLock::new();
+    static SO360_SEL: std::sync::OnceLock<(Selector, Selector, Selector)> = std::sync::OnceLock::new();
+    static TOUTIAO_SEL: std::sync::OnceLock<(Selector, Selector, Selector)> = std::sync::OnceLock::new();
+    static DEFAULT_SEL: std::sync::OnceLock<(Selector, Selector, Selector)> = std::sync::OnceLock::new();
     let doc = Html::parse_document(source);
-    let (row, anchor, summary) = match name {
-        "bing" => ("li.b_algo", "h2 a", ".b_caption p, p"),
-        _ => (".result", "a.result__a", ".result__snippet"),
+    let (slot, (r, a, s)) = match name {
+        "bing" => (&BING_SEL, ("li.b_algo", "h2 a", ".b_caption p, p")),
+        "baidu_cn" => (
+            &BAIDU_SEL,
+            (
+                "div.result, div.c-container",
+                "h3 a",
+                ".content-right_8Zs40, .c-abstract, .c-span-last p, [class*=\"content-right\"]",
+            ),
+        ),
+        "sogou_cn" => (&SOGOU_SEL, (".vrwrap, .rb", "h3 a", ".str_info, .ft, .space-txt, p")),
+        "so360_cn" => (&SO360_SEL, ("li.res-list", "h3 a", ".res-desc, p.res-desc, .res-rich")),
+        "toutiao_cn" => (&TOUTIAO_SEL, (".result-content, div[data-i]", "a[href]", "p, .text-ellipsis")),
+        _ => (&DEFAULT_SEL, (".result", "a.result__a", ".result__snippet")),
     };
-    let row = Selector::parse(row).unwrap();
-    let anchor = Selector::parse(anchor).unwrap();
-    let summary = Selector::parse(summary).unwrap();
-    doc.select(&row)
+    let (row, anchor, summary) = slot.get_or_init(|| {
+        (
+            Selector::parse(r).unwrap(),
+            Selector::parse(a).unwrap(),
+            Selector::parse(s).unwrap(),
+        )
+    });
+    doc.select(row)
         .filter_map(|node| {
-            let anchor = node.select(&anchor).next()?;
-            let url = search_link(base, anchor.attr("href")?)?;
+            let anchor = node.select(anchor).next()?;
+            let raw_href = if name == "baidu_cn" {
+                node.value()
+                    .attr("mu")
+                    .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+                    .or_else(|| anchor.attr("href"))?
+            } else {
+                anchor.attr("href")?
+            };
+            let url = search_link(base, raw_href)?;
             let title = compact(anchor.text());
             let snippet = node
-                .select(&summary)
+                .select(summary)
                 .next()
                 .map(|node| compact(node.text()))
                 .unwrap_or_default();
@@ -861,8 +1089,12 @@ fn wiki_search(host: &str, query: &str, namespace: &str) -> Result<Url> {
 }
 
 fn catalog_hits(name: &str, page: &net::Page) -> Option<Vec<Hit>> {
-    if name == "bbc_rss" {
-        let doc = content::link_document(page).filter(|doc| doc.kind == "rss")?;
+    if matches!(
+        name,
+        "bbc_rss" | "36kr_rss" | "ithome_rss" | "sspai_rss" | "arstechnica_rss" | "arxiv"
+    ) {
+        let doc = content::link_document(page)
+            .filter(|doc| doc.kind == "rss" || doc.kind == "atom")?;
         return Some(
             doc.entries
                 .into_iter()
@@ -881,8 +1113,12 @@ fn catalog_hits(name: &str, page: &net::Page) -> Option<Vec<Hit>> {
     let rows = match name {
         "mediawiki" | "commons" | "wikinews" => &json["query"]["search"],
         "crossref" => &json["message"]["items"],
+        "openalex" => &json["results"],
         "sepiasearch" => &json["data"],
+        "bilibili_video" => &json["data"]["result"],
         "hn_algolia" => &json["hits"],
+        "github_repos" => &json["items"],
+        "v2ex_hot" => &json,
         _ => return None,
     };
     Some(
@@ -896,9 +1132,25 @@ fn catalog_hits(name: &str, page: &net::Page) -> Option<Vec<Hit>> {
                         row["title"][0].as_str()?,
                         row["container-title"][0].as_str(),
                     ),
+                    "openalex" => {
+                        let landing = row["primary_location"]["landing_page_url"]
+                            .as_str()
+                            .or_else(|| row["doi"].as_str())
+                            .or_else(|| row["id"].as_str())?;
+                        (
+                            landing.to_owned(),
+                            row["title"].as_str()?,
+                            row["primary_location"]["source"]["display_name"].as_str(),
+                        )
+                    }
                     "sepiasearch" => (
                         row["url"].as_str()?.to_owned(),
                         row["name"].as_str()?,
+                        row["description"].as_str(),
+                    ),
+                    "bilibili_video" => (
+                        row["arcurl"].as_str()?.to_owned(),
+                        row["title"].as_str()?,
                         row["description"].as_str(),
                     ),
                     "hn_algolia" => {
@@ -909,13 +1161,23 @@ fn catalog_hits(name: &str, page: &net::Page) -> Option<Vec<Hit>> {
                             row["story_text"].as_str(),
                         )
                     }
+                    "github_repos" => (
+                        row["html_url"].as_str()?.to_owned(),
+                        row["full_name"].as_str()?,
+                        row["description"].as_str(),
+                    ),
+                    "v2ex_hot" => (
+                        row["url"].as_str()?.to_owned(),
+                        row["title"].as_str()?,
+                        row["content"].as_str(),
+                    ),
                     _ => {
                         let id = row["pageid"].as_u64()?;
                         let url = page.url.join(&format!("/?curid={id}")).ok()?;
                         (url.into(), row["title"].as_str()?, row["snippet"].as_str())
                     }
                 };
-                let title = if name == "crossref" {
+                let title = if matches!(name, "crossref" | "bilibili_video") {
                     text_from_markup(title)
                 } else {
                     compact(std::iter::once(title))
@@ -1309,6 +1571,83 @@ mod tests {
         ];
         let ranked = merge(vec![("crossref", hits)], 2, query, &terms(query));
         assert_eq!(ranked[0]["url"], "https://doi.org/10.1109/cvpr.2016.90");
+        Ok(())
+    }
+
+    #[test]
+    fn domestic_engines_parse_html_and_only_target_chinese() -> Result<()> {
+        assert_eq!(market("Rust workspace", None)?, "en-us");
+        assert_eq!(market("中文搜索引擎", None)?, "zh-cn");
+
+        let baidu_base = Url::parse("https://www.baidu.com/s?wd=test")?;
+        let baidu_html = r#"<div class="result c-container" mu="https://example.org/rust-zh"><h3><a href="https://www.baidu.com/link?url=abc">Rust 中文文档</a></h3><span class="content-right_8Zs40">官方中文指南</span></div>"#;
+        let baidu = html_hits("baidu_cn", &baidu_base, baidu_html);
+        assert_eq!(baidu.len(), 1);
+        assert_eq!(baidu[0].0.as_str(), "https://example.org/rust-zh");
+        assert_eq!(baidu[0].1, "Rust 中文文档");
+        assert_eq!(baidu[0].2, "官方中文指南");
+
+        let sogou_base = Url::parse("https://www.sogou.com/web?query=test")?;
+        let sogou_html = r#"<div class="vrwrap"><h3><a href="https://example.com/sogou">搜狗结果</a></h3><p class="str_info">搜狗摘要</p></div>"#;
+        let sogou = html_hits("sogou_cn", &sogou_base, sogou_html);
+        assert_eq!(sogou.len(), 1);
+        assert_eq!(sogou[0].0.as_str(), "https://example.com/sogou");
+
+        let so360_base = Url::parse("https://www.so.com/s?q=test")?;
+        let so360_html = r#"<ul><li class="res-list"><h3><a href="https://example.net/360">360结果</a></h3><p class="res-desc">360摘要</p></li></ul>"#;
+        let so360 = html_hits("so360_cn", &so360_base, so360_html);
+        assert_eq!(so360.len(), 1);
+        assert_eq!(so360[0].0.as_str(), "https://example.net/360");
+
+        let toutiao_base = Url::parse("https://so.toutiao.com/search?keyword=test")?;
+        let toutiao_html = r#"<div class="result-content"><a href="https://example.org/tt">头条结果</a><p>头条摘要</p></div>"#;
+        let toutiao = html_hits("toutiao_cn", &toutiao_base, toutiao_html);
+        assert_eq!(toutiao.len(), 1);
+        assert_eq!(toutiao[0].0.as_str(), "https://example.org/tt");
+
+        let mut json_page = net::Page {
+            url: Url::parse("https://api.openalex.org/works")?,
+            status: 200,
+            content_type: "application/json".into(),
+            text: Some(
+                json!({
+                    "results": [{
+                        "title": "Attention Is All You Need",
+                        "primary_location": {
+                            "landing_page_url": "https://arxiv.org/abs/1706.03762",
+                            "source": { "display_name": "NeurIPS" }
+                        }
+                    }]
+                })
+                .to_string(),
+            ),
+            pdf: None,
+            truncated: false,
+            retrieved_at: String::new(),
+            retry_after: None,
+            redirects: Vec::new(),
+            validators: Default::default(),
+            conditional_request: false,
+        };
+        let oa = catalog_hits("openalex", &json_page).unwrap();
+        assert_eq!(oa[0].0.as_str(), "https://arxiv.org/abs/1706.03762");
+        assert_eq!(oa[0].1, "Attention Is All You Need");
+
+        json_page.url = Url::parse("https://www.v2ex.com/api/topics/hot.json")?;
+        json_page.text = Some(
+            json!([{"url": "https://www.v2ex.com/t/100001", "title": "Rust 异步并发讨论", "content": "内容摘要"}])
+                .to_string(),
+        );
+        let v2 = catalog_hits("v2ex_hot", &json_page).unwrap();
+        assert_eq!(v2[0].0.as_str(), "https://www.v2ex.com/t/100001");
+
+        json_page.url = Url::parse("https://api.github.com/search/repositories")?;
+        json_page.text = Some(
+            json!({"items": [{"html_url": "https://github.com/agentex-ai/drj", "full_name": "agentex-ai/drj", "description": "Zero-Config Web Intelligence Engine"}]})
+                .to_string(),
+        );
+        let gh = catalog_hits("github_repos", &json_page).unwrap();
+        assert_eq!(gh[0].0.as_str(), "https://github.com/agentex-ai/drj");
         Ok(())
     }
 }

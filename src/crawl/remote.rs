@@ -1,6 +1,5 @@
 use crate::{Engine, host, net, slice, store};
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -22,7 +21,7 @@ struct RemoteJob {
 impl Engine {
     pub(super) async fn remote_start(
         &self,
-        db: &mut Connection,
+        db: &mut store::Db,
         url: &str,
         capability: String,
         job_id: Option<String>,
@@ -75,17 +74,14 @@ impl Engine {
         };
         // ponytail: keep one checkpoint for up to ten pages. The request ID is durable
         // before dispatch, so an interrupted start can be reconciled with status.
-        db.execute(
-            "INSERT INTO remote_crawls VALUES (?1,?2)",
-            params![id, serde_json::to_string(&job)?],
-        )?;
+        db.set_remote_crawl(&id, &serde_json::to_string(&job)?)?;
         advance(db, &id, &mut job, "start").await?;
         Ok(job.output(&id, 0))
     }
 
     pub(super) async fn remote_next(
         &self,
-        db: &mut Connection,
+        db: &mut store::Db,
         id: &str,
         action: &str,
         offset: usize,
@@ -120,18 +116,13 @@ impl RemoteJob {
     }
 }
 
-fn load(db: &Connection, id: &str) -> Result<Option<RemoteJob>> {
-    db.query_row(
-        "SELECT checkpoint FROM remote_crawls WHERE id=?1",
-        [id],
-        |row| row.get::<_, String>(0),
-    )
-    .optional()?
-    .map(|checkpoint| serde_json::from_str(&checkpoint).context("remote_crawl_checkpoint_invalid"))
-    .transpose()
+fn load(db: &store::Db, id: &str) -> Result<Option<RemoteJob>> {
+    db.get_remote_crawl(id)?
+        .map(|checkpoint| serde_json::from_str(&checkpoint).context("remote_crawl_checkpoint_invalid"))
+        .transpose()
 }
 
-async fn advance(db: &mut Connection, id: &str, job: &mut RemoteJob, action: &str) -> Result<()> {
+async fn advance(db: &mut store::Db, id: &str, job: &mut RemoteJob, action: &str) -> Result<()> {
     let mut args = json!({"action":action,"url":job.seed,"request_id":id});
     if action == "start" {
         args["max_pages"] = json!(job.max_pages);
@@ -161,20 +152,17 @@ async fn advance(db: &mut Connection, id: &str, job: &mut RemoteJob, action: &st
             .is_some_and(|attempt| attempt["status"] == "host_budget")
     {
         // No remote start was sent, so the caller may repeat this ID with a larger budget.
-        tx.execute("DELETE FROM remote_crawls WHERE id=?1", [id])?;
+        tx.delete_remote_crawl(id)?;
         tx.commit()?;
         job.state = "unavailable".into();
         return Ok(());
     }
-    tx.execute(
-        "UPDATE remote_crawls SET checkpoint=?2 WHERE id=?1",
-        params![id, serde_json::to_string(&job)?],
-    )?;
+    tx.set_remote_crawl(id, &serde_json::to_string(&job)?)?;
     tx.commit()?;
     Ok(())
 }
 
-fn apply_result(db: &Connection, id: &str, job: &mut RemoteJob, data: &Value) -> Result<bool> {
+fn apply_result(db: &store::Db, id: &str, job: &mut RemoteJob, data: &Value) -> Result<bool> {
     if let Some(reported) = data["provider_job_id"].as_str() {
         if job
             .provider_job_id

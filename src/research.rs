@@ -2,7 +2,6 @@ use crate::{
     Engine, content, evidence, health, host, net, reference, search, site, store, wire_slice,
 };
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -159,10 +158,7 @@ impl Engine {
                     "invalid_arguments: synthesize requires action=run"
                 );
                 let job = store::job_id()?;
-                db.execute(
-                    "INSERT INTO research_jobs VALUES (?1,'paused',?2,NULL)",
-                    params![job, serde_json::to_string(&checkpoint)?],
-                )?;
+                db.insert_research_job(&job, "paused", &serde_json::to_string(&checkpoint)?)?;
                 self.start_research_worker(&db, &job)?;
                 job
             }
@@ -174,11 +170,7 @@ impl Engine {
                     }
                     Action::Resume => self.start_research_worker(&db, &job)?,
                     Action::Cancel => {
-                        db.execute(
-                            "UPDATE research_jobs SET state='cancelled',note=NULL
-                             WHERE id=?1 AND state IN ('paused','running')",
-                            [&job],
-                        )?;
+                        db.cancel_research_job(&job)?;
                     }
                     _ => {}
                 }
@@ -188,20 +180,14 @@ impl Engine {
         self.research_status(&db, &job, args.trace)
     }
 
-    fn start_research_worker(&self, db: &Connection, job: &str) -> Result<()> {
+    fn start_research_worker(&self, db: &store::Db, job: &str) -> Result<()> {
         let Some(owner) = store::lock(&self.state, "research", job)? else {
             return Ok(());
         };
         let Some((status, mut checkpoint, _)) = row(db, job)? else {
             return Ok(());
         };
-        if !matches!(status.as_str(), "paused" | "running")
-            || db.execute(
-                "UPDATE research_jobs SET state='running',note=NULL
-                 WHERE id=?1 AND state IN ('paused','running')",
-                [job],
-            )? == 0
-        {
+        if !matches!(status.as_str(), "paused" | "running") || !db.start_research_job(job)? {
             return Ok(());
         }
         let engine = self.clone();
@@ -226,19 +212,15 @@ impl Engine {
                     Ok(Some(_)) => mark(&db, &job, "paused", Some("time_budget"))?,
                     Err(error) => mark(&db, &job, "paused", Some(&error.to_string()))?,
                 }
-                let (state, reason) = db.query_row(
-                    "SELECT state,note FROM research_jobs WHERE id=?1",
-                    [&job],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
-                )?;
-                Ok(json!({"status":state,"reason":reason}))
+                let rec = db.get_research_job(&job)?.context("job_not_found")?;
+                Ok(json!({"status":rec.state,"reason":rec.note}))
             })
             .await;
         });
         Ok(())
     }
 
-    fn research_status(&self, db: &Connection, job: &str, trace: bool) -> Result<Value> {
+    fn research_status(&self, db: &store::Db, job: &str, trace: bool) -> Result<Value> {
         let Some((mut status, mut checkpoint, mut note)) = row(db, job)? else {
             return Ok(json!({"status":"unavailable","reason":"job_not_found","job_id":job}));
         };
@@ -265,7 +247,7 @@ impl Engine {
 
     async fn collect_research<F>(
         &self,
-        db: &mut Connection,
+        db: &mut store::Db,
         job: Option<&str>,
         checkpoint: &mut Checkpoint,
         deadline: Instant,
@@ -856,7 +838,7 @@ async fn summarize(output: &mut Value) -> Result<()> {
 }
 
 fn source_outcome(
-    db: &Connection,
+    db: &store::Db,
     terms: &HashSet<String>,
     query: &str,
     requested: &Url,
@@ -1225,42 +1207,23 @@ impl Checkpoint {
     }
 }
 
-fn row(db: &Connection, job: &str) -> Result<Option<(String, Checkpoint, Option<String>)>> {
-    db.query_row(
-        "SELECT state,checkpoint,note FROM research_jobs WHERE id=?1",
-        [job],
-        |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get(2)?,
-            ))
-        },
-    )
-    .optional()?
-    .map(|(state, checkpoint, note)| {
-        Ok((
-            state,
-            serde_json::from_str(&checkpoint).context("research_checkpoint_invalid")?,
-            note,
-        ))
-    })
-    .transpose()
+fn row(db: &store::Db, job: &str) -> Result<Option<(String, Checkpoint, Option<String>)>> {
+    let Some(rec) = db.get_research_job(job)? else {
+        return Ok(None);
+    };
+    Ok(Some((
+        rec.state,
+        serde_json::from_str(&rec.checkpoint).context("research_checkpoint_invalid")?,
+        rec.note,
+    )))
 }
 
-fn mark(db: &Connection, job: &str, status: &str, note: Option<&str>) -> Result<()> {
-    db.execute(
-        "UPDATE research_jobs SET state=?2,note=?3 WHERE id=?1 AND state='running'",
-        params![job, status, note],
-    )?;
-    Ok(())
+fn mark(db: &store::Db, job: &str, status: &str, note: Option<&str>) -> Result<()> {
+    db.mark_research_job(job, status, note)
 }
 
-fn persist(db: &Connection, job: &str, checkpoint: &Checkpoint) -> Result<bool> {
-    Ok(db.execute(
-        "UPDATE research_jobs SET checkpoint=?2 WHERE id=?1 AND state='running'",
-        params![job, serde_json::to_string(checkpoint)?],
-    )? != 0)
+fn persist(db: &store::Db, job: &str, checkpoint: &Checkpoint) -> Result<bool> {
+    db.persist_research_job(job, &serde_json::to_string(checkpoint)?)
 }
 
 #[cfg(test)]
@@ -1725,10 +1688,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("timeout_ms");
-        db.execute(
-            "INSERT INTO research_jobs VALUES (?1,'running',?2,NULL)",
-            params![job, legacy.to_string()],
-        )?;
+        db.insert_research_job(&job, "running", &legacy.to_string())?;
         let page = |text: &str| net::Page {
             url: url.clone(),
             status: 200,

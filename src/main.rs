@@ -5,8 +5,20 @@ use tokio::{
     time::{Duration, Instant, timeout_at},
 };
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(4 * 1024 * 1024)
+        .build()?;
+    let handle = std::thread::Builder::new()
+        .stack_size(4 * 1024 * 1024)
+        .spawn(move || runtime.block_on(async_main()))?;
+    handle
+        .join()
+        .map_err(|_| anyhow::anyhow!("main_thread_panicked"))?
+}
+
+async fn async_main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("--render-worker") => return drj::render_worker(),
@@ -41,6 +53,7 @@ async fn main() -> Result<()> {
         }
         None => {}
     }
+    tokio::task::spawn_blocking(drj::warmup_net);
     let engine = drj::Engine::for_user()?;
     let mut input = BufReader::new(tokio::io::stdin());
     let mut output = tokio::io::stdout();

@@ -4,11 +4,11 @@ use encoding_rs::Encoding;
 use reqwest::{Client, Response, StatusCode, header};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io::Read,
     net::{IpAddr, SocketAddr},
-    sync::Mutex,
-    time::{Duration, SystemTime},
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant, SystemTime},
 };
 use url::{Host, Origin, Url};
 
@@ -315,28 +315,62 @@ fn public(address: IpAddr) -> bool {
     }
 }
 
-fn client() -> reqwest::ClientBuilder {
-    Client::builder()
+fn client(no_proxy: bool) -> reqwest::ClientBuilder {
+    let mut builder = Client::builder()
         .user_agent(AGENT)
-        .no_proxy()
         .connect_timeout(Duration::from_secs(4))
         .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
+        .retry(reqwest::retry::never());
+    if no_proxy {
+        builder = builder.no_proxy();
+    }
+    builder
 }
 
 struct PinnedClient {
     origin: Origin,
     addresses: Vec<SocketAddr>,
+    no_proxy: bool,
     client: Client,
 }
 
 static CLIENTS: Mutex<VecDeque<PinnedClient>> = Mutex::new(VecDeque::new());
+static SHARED_PROXY_CLIENT: OnceLock<Client> = OnceLock::new();
+static DNS_CACHE: OnceLock<Mutex<HashMap<(String, u16), (Instant, Vec<SocketAddr>)>>> =
+    OnceLock::new();
+const DNS_CACHE_TTL: Duration = Duration::from_secs(60);
 
-fn pooled_client(url: &Url, addresses: Vec<SocketAddr>) -> Result<Client> {
-    // ponytail: retain the most recent 32 origin/address pairs. DNS and address
-    // checks stay in send(), before looking up a connection for each request.
+fn dns_cache() -> &'static Mutex<HashMap<(String, u16), (Instant, Vec<SocketAddr>)>> {
+    DNS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn warmup() {
+    if SHARED_PROXY_CLIENT.get().is_none()
+        && let Ok(built) = client(false)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(8)
+            .build()
+    {
+        let _ = SHARED_PROXY_CLIENT.set(built);
+    }
+}
+
+fn pooled_client(url: &Url, addresses: &[SocketAddr], no_proxy: bool) -> Result<Client> {
+    if !no_proxy {
+        if let Some(existing) = SHARED_PROXY_CLIENT.get() {
+            return Ok(existing.clone());
+        }
+        let built = client(false)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(8)
+            .build()?;
+        return Ok(SHARED_PROXY_CLIENT.get_or_init(|| built).clone());
+    }
+    // ponytail: retain the most recent 64 origin/address pairs for direct pinned requests.
     let origin = url.origin();
-    let matches = |entry: &PinnedClient| entry.origin == origin && entry.addresses == addresses;
+    let matches = |entry: &PinnedClient| {
+        entry.origin == origin && entry.addresses == addresses && entry.no_proxy == no_proxy
+    };
     let mut pool = CLIENTS.lock().unwrap_or_else(|error| error.into_inner());
     if let Some(index) = pool.iter().position(matches) {
         let entry = pool.remove(index).expect("index in the connection pool");
@@ -346,91 +380,185 @@ fn pooled_client(url: &Url, addresses: Vec<SocketAddr>) -> Result<Client> {
     }
     drop(pool);
 
-    let mut builder = client()
-        .pool_idle_timeout(Duration::from_secs(30))
-        .pool_max_idle_per_host(1);
-    if let Some(host) = url.domain() {
-        builder = builder.resolve_to_addrs(host, &addresses);
+    let mut builder = client(no_proxy)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(4);
+    if no_proxy && !addresses.is_empty() && let Some(host) = url.domain() {
+        builder = builder.resolve_to_addrs(host, addresses);
     }
     let client = builder.build()?;
     let mut pool = CLIENTS.lock().unwrap_or_else(|error| error.into_inner());
     if let Some(entry) = pool.iter().find(|entry| matches(entry)) {
         return Ok(entry.client.clone());
     }
-    if pool.len() == 32 {
+    if pool.len() == 64 {
         pool.pop_front();
     }
     pool.push_back(PinnedClient {
         origin,
-        addresses,
+        addresses: addresses.to_vec(),
+        no_proxy,
         client: client.clone(),
     });
     Ok(client)
 }
 
-async fn send(url: Url, validators: Option<&Validators>, accept: &str) -> Result<Response> {
+async fn resolve_httpdns_record(
+    resolver: &Url,
+    auth_token: Option<&str>,
+    host: &str,
+    port: u16,
+    record: &str,
+) -> Vec<SocketAddr> {
+    let mut response = None;
+    for no_proxy in [false, true] {
+        let Ok(doh) = pooled_client(resolver, &[], no_proxy) else {
+            continue;
+        };
+        let mut req = doh
+            .get(resolver.clone())
+            .timeout(Duration::from_secs(2))
+            .header(header::ACCEPT, "application/dns-json")
+            .query(&[("name", host), ("type", record)]);
+        if let Some(token) = auth_token {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if let Ok(resp) = req.send().await {
+            response = Some(resp);
+            break;
+        }
+    }
+    let Some(response) = response else {
+        return Vec::new();
+    };
+    let Ok(mut response) = response.error_for_status() else {
+        return Vec::new();
+    };
+    let mut bytes = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        if bytes.len() + chunk.len() > 32 * 1024 {
+            return Vec::new();
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let Ok(records) = serde_json::from_slice::<Value>(&bytes) else {
+        return Vec::new();
+    };
+    records["Answer"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["data"].as_str()?.parse::<IpAddr>().ok())
+        .filter(|ip| public(*ip))
+        .map(|ip| SocketAddr::new(ip, port))
+        .collect()
+}
+
+async fn resolve_httpdns_endpoint(
+    endpoint: &str,
+    auth_token: Option<&str>,
+    host: &str,
+    port: u16,
+) -> Vec<SocketAddr> {
+    let Ok(resolver) = Url::parse(endpoint) else {
+        return Vec::new();
+    };
+    let (v4, v6) = tokio::join!(
+        resolve_httpdns_record(&resolver, auth_token, host, port, "A"),
+        resolve_httpdns_record(&resolver, auth_token, host, port, "AAAA"),
+    );
+    if !v4.is_empty() { v4 } else { v6 }
+}
+
+const DEFAULT_CF_HTTPDNS_URL: &str = "https://drj-httpdns.orca-zhang.workers.dev/dns-query";
+
+async fn resolve_httpdns(host: &str, port: u16) -> Vec<SocketAddr> {
+    let custom_url = std::env::var("DRJ_HTTPDNS_URL")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let custom_token = std::env::var("DRJ_HTTPDNS_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let primary = match custom_url {
+        Some(url) => (url, custom_token),
+        None => (DEFAULT_CF_HTTPDNS_URL.to_owned(), custom_token),
+    };
+    let endpoints = [
+        primary,
+        ("https://dns.alidns.com/resolve".to_owned(), None),
+        ("https://doh.pub/dns-query".to_owned(), None),
+        ("https://1.1.1.1/dns-query".to_owned(), None),
+    ];
+
+    let mut tasks = tokio::task::JoinSet::new();
+    for (idx, (endpoint, token)) in endpoints.into_iter().enumerate() {
+        let host = host.to_owned();
+        tasks.spawn(async move {
+            if idx > 0 {
+                tokio::time::sleep(Duration::from_millis(150 * idx as u64)).await;
+            }
+            resolve_httpdns_endpoint(&endpoint, token.as_deref(), &host, port).await
+        });
+    }
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok(resolved) = joined
+            && !resolved.is_empty()
+        {
+            tasks.abort_all();
+            return resolved;
+        }
+    }
+    Vec::new()
+}
+
+async fn resolve_public_addrs(url: &Url) -> Result<Vec<SocketAddr>> {
     let mut addresses = Vec::new();
     if let Some(Host::Domain(host)) = url.host() {
         let port = url.port_or_known_default().context("invalid_url")?;
-        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-            .await
-            .context("dns_failed")?
-            .collect();
-        addresses.extend(resolved.iter().copied().filter(|ip| public(ip.ip())));
-        if addresses.is_empty()
-            && !resolved.is_empty()
-            && resolved.iter().all(|ip| synthetic_dns(ip.ip()))
+        let cache_key = (host.to_ascii_lowercase(), port);
+        if let Some((_resolved_at, cached)) = dns_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&cache_key)
+            .filter(|(at, addrs)| at.elapsed() < DNS_CACHE_TTL && !addrs.is_empty())
+            .cloned()
         {
-            // ponytail: resolve synthetic DNS answers through a fixed public resolver;
-            // ordinary system DNS stays in use on networks with routable answers.
-            let resolver = Url::parse("https://1.1.1.1/dns-query")?;
-            let doh = pooled_client(&resolver, Vec::new())?;
-            for record in ["A", "AAAA"] {
-                let response = doh
-                    .get(resolver.clone())
-                    .timeout(Duration::from_secs(3))
-                    .header(header::ACCEPT, "application/dns-json")
-                    .query(&[("name", host), ("type", record)])
-                    .send()
-                    .await
-                    .map_err(reqwest::Error::without_url)
-                    .context("dns_failed")?;
-                let response = response
-                    .error_for_status()
-                    .map_err(reqwest::Error::without_url)
-                    .context("dns_failed")?;
-                let mut response = response;
-                let mut bytes = Vec::new();
-                while let Some(chunk) = response.chunk().await.context("dns_failed")? {
-                    ensure!(
-                        bytes.len() + chunk.len() <= 32 * 1024,
-                        "dns_response_too_large"
-                    );
-                    bytes.extend_from_slice(&chunk);
-                }
-                let records: Value = serde_json::from_slice(&bytes).context("dns_failed")?;
-                addresses.extend(
-                    records["Answer"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|item| item["data"].as_str()?.parse::<IpAddr>().ok())
-                        .filter(|ip| public(*ip))
-                        .map(|ip| SocketAddr::new(ip, port)),
-                );
-                if !addresses.is_empty() {
-                    break;
-                }
+            addresses = cached;
+        } else {
+            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+                .await
+                .map(|iter| iter.collect())
+                .unwrap_or_default();
+            addresses.extend(resolved.iter().copied().filter(|ip| public(ip.ip())));
+            if addresses.is_empty()
+                && (resolved.is_empty() || resolved.iter().all(|ip| synthetic_dns(ip.ip())))
+            {
+                // Multi-tier HTTPDNS fallback: custom CF Worker -> AliDNS -> DNSPod -> 1.1.1.1.
+                addresses = resolve_httpdns(host, port).await;
             }
+            ensure!(
+                !addresses.is_empty(),
+                "blocked_address: host has no public addresses"
+            );
+            let mut cache = dns_cache().lock().unwrap_or_else(|e| e.into_inner());
+            if cache.len() >= 256 {
+                cache.clear();
+            }
+            cache.insert(cache_key, (Instant::now(), addresses.clone()));
         }
-        ensure!(
-            !addresses.is_empty(),
-            "blocked_address: host has no public addresses"
-        );
     }
-    let mut request = pooled_client(&url, addresses)?
-        .get(url)
-        .header(header::ACCEPT, accept);
+    Ok(addresses)
+}
+
+fn build_get_request(
+    client: Client,
+    url: Url,
+    validators: Option<&Validators>,
+    accept: &str,
+) -> reqwest::RequestBuilder {
+    let mut request = client.get(url).header(header::ACCEPT, accept);
     if let Some(validators) = validators {
         if let Some(etag) = &validators.etag {
             request = request.header(header::IF_NONE_MATCH, etag);
@@ -439,12 +567,33 @@ async fn send(url: Url, validators: Option<&Validators>, accept: &str) -> Result
             request = request.header(header::IF_MODIFIED_SINCE, last_modified);
         }
     }
+    request
+}
+
+async fn send(url: Url, validators: Option<&Validators>, accept: &str) -> Result<Response> {
+    let addresses = resolve_public_addrs(&url).await?;
     health::request();
-    let response = request
+    let response = match build_get_request(
+        pooled_client(&url, &addresses, false)?,
+        url.clone(),
+        validators,
+        accept,
+    )
+    .send()
+    .await
+    {
+        Ok(response) => response,
+        Err(_) => build_get_request(
+            pooled_client(&url, &addresses, true)?,
+            url,
+            validators,
+            accept,
+        )
         .send()
         .await
         .map_err(reqwest::Error::without_url)
-        .context("network_error")?;
+        .context("network_error")?,
+    };
     if validators.is_some() && response.status() == StatusCode::NOT_MODIFIED {
         health::revalidated();
     }
@@ -503,6 +652,43 @@ pub async fn fetch(url: Url, scope: Option<&Origin>) -> Result<Page> {
     )
     .await
     .context("timeout")?
+}
+
+pub(crate) async fn fetch_browser_like(url: &Url) -> Option<String> {
+    let url = web_url(url.as_str()).ok()?;
+    let addresses = resolve_public_addrs(&url).await.ok()?;
+    let client = pooled_client(&url, &addresses, false).ok()?;
+    let build = |c: Client| {
+        c.get(url.clone())
+            .timeout(Duration::from_secs(10))
+            .header(
+                header::USER_AGENT,
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            )
+            .header(header::ACCEPT, TEXT_MEDIA)
+            .header(header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
+    };
+    health::request();
+    let mut response = match build(client).send().await {
+        Ok(resp) => resp,
+        Err(_) => {
+            let direct = pooled_client(&url, &addresses, true).ok()?;
+            build(direct).send().await.ok()?
+        }
+    };
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        if bytes.len() + chunk.len() > MAX_BODY {
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    health::body_bytes(bytes.len());
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    (!text.trim().is_empty()).then_some(text)
 }
 
 pub(crate) async fn fetch_catalog(url: Url, previous: Option<(&Url, &Validators)>) -> Result<Page> {
@@ -944,7 +1130,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), async {
             for path in ["/old", "/new"] {
                 let target = url.join(path)?;
-                let response = pooled_client(&target, vec![address])?
+                let response = pooled_client(&target, &[address], true)?
                     .get(target)
                     .send()
                     .await?;
@@ -955,7 +1141,7 @@ mod tests {
         })
         .await??;
         let different = SocketAddr::from(([127, 0, 0, 2], address.port()));
-        pooled_client(&url, vec![different])?;
+        pooled_client(&url, &[different], true)?;
         let pool = CLIENTS.lock().unwrap_or_else(|error| error.into_inner());
         assert_eq!(
             pool.iter()

@@ -58,7 +58,8 @@ def main():
     passes = [row[3].strip("*") for row in rows]
 
     n = len(rows)
-    xmax = max(280, int(ceil(max(p95s) / 50.0) * 50))
+    sub_ms = max(p95s) < 10.0
+    xmax = max(1.25, ceil(max(p95s) * 4.0) / 4.0) if sub_ms else max(280, int(ceil(max(p95s) / 50.0) * 50))
 
     fig, ax = plt.subplots(figsize=(15, 8.2), dpi=160)
     fig.subplots_adjust(left=0.225, right=0.865, top=0.79, bottom=0.115)
@@ -77,8 +78,12 @@ def main():
 
     ax.set(xlim=(0, xmax * 1.15), ylim=(-0.7, n - 0.3))
     ax.set_yticks(y_positions, labels, fontsize=10.5)
-    ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f} ms"))
-    ax.set_xticks(range(0, xmax + 1, 50))
+    if sub_ms:
+        ax.xaxis.set_major_formatter(StrMethodFormatter("{x:.2f} ms"))
+        ax.set_xticks([i * 0.25 for i in range(int(round(xmax / 0.25)) + 1)])
+    else:
+        ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f} ms"))
+        ax.set_xticks(range(0, xmax + 1, 50))
     ax.spines[["top", "right", "bottom"]].set_visible(False)
     ax.spines["left"].set_color(RULE)
     ax.tick_params(axis="x", length=0, pad=6, colors=MUTED, labelsize=9.5)
@@ -93,7 +98,7 @@ def main():
         ax.imshow([[0, 1]], extent=(0, p95, y_p95_bottom, y_p95_top),
                   origin="lower", aspect="auto", interpolation="bicubic",
                   cmap=RED_GRADIENT, zorder=3)
-        ax.annotate(f"{p95:.1f}", (p95, (y_p95_bottom + y_p95_top) / 2),
+        ax.annotate(f"{p95:.2f}" if sub_ms else f"{p95:.1f}", (p95, (y_p95_bottom + y_p95_top) / 2),
                     xytext=(6, 0), textcoords="offset points",
                     ha="left", va="center", fontsize=9.5, weight="bold", color=INK)
 
@@ -103,7 +108,7 @@ def main():
         ax.imshow([[0, 1]], extent=(0, p50, y_p50_bottom, y_p50_top),
                   origin="lower", aspect="auto", interpolation="bicubic",
                   cmap=GRAY_GRADIENT, zorder=3)
-        ax.annotate(f"{p50:.1f}", (p50, (y_p50_bottom + y_p50_top) / 2),
+        ax.annotate(f"{p50:.2f}" if sub_ms else f"{p50:.1f}", (p50, (y_p50_bottom + y_p50_top) / 2),
                     xytext=(6, 0), textcoords="offset points",
                     ha="left", va="center", fontsize=9, color=MUTED)
 

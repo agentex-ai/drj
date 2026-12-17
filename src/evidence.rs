@@ -1309,7 +1309,7 @@ mod tests {
             .await?;
         assert_eq!(missing["verdict"], "insufficient_evidence");
         assert!(!literal_value("The renewal period is 142 days.", "42 days"));
-        db.execute("UPDATE sources SET metadata='{}' WHERE id=?1", [&first.id])?;
+        db.corrupt_source_metadata(&first.id)?;
         assert_eq!(
             store::load(&db, &first.id).err().unwrap().to_string(),
             "snapshot_integrity_failed"

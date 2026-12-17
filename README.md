@@ -34,10 +34,13 @@
 1. 确认 MCP 服务器实际运行环境的操作系统和 CPU 架构。从下方发布页的稳定版 Assets
    下载对应的预编译包。若缺少对应附件，告诉我缺少哪个平台的包。
    https://github.com/agentex-ai/drj/releases
-2. 解压到用户目录下的固定位置，保留可执行权限。在宿主中注册名为 drj 的 stdio MCP
-   服务器，命令填写可执行文件的绝对路径（Windows 用 drj.exe，macOS 和 Linux 用 drj）。
-   启动参数留空，保留已有的 MCP 配置。
-3. 重新加载后调用 web_task，传入 {"request":"查看运行状态"}。告诉我安装路径和验证结果。
+2. 解压到用户目录下的固定位置，保留可执行权限。狄仁杰为零配置程序，不需要创建
+   drj.config 或任何额外配置文件，也无需 API Key 或环境变量。
+3. 在当前宿主的 MCP 配置中直接注册名为 drj 的 stdio MCP 服务器（例如 Antigravity
+   写入 ~/.gemini/antigravity/mcp_config.json 的 mcpServers.drj）：command 填可
+   执行文件的绝对路径（Windows 用 drj.exe，macOS 和 Linux 用 drj），args 留空 []，
+   并保留已有的 MCP 配置。
+4. 重新加载后调用 web_task，传入 {"request":"查看运行状态"}。告诉我安装路径和验证结果。
    如果无法修改或重新加载配置，给我适用于当前宿主的配置片段和剩余步骤。
 ```
 
@@ -53,15 +56,9 @@
 | Linux x64（x86_64） | `drj-linux-x64.tar.gz` |
 | Linux ARM64（aarch64） | `drj-linux-arm64.tar.gz` |
 
-Linux 安装包需要 glibc 2.35 或更新版本和 Fontconfig（Debian 或 Ubuntu 的 `libfontconfig1`）。
+Linux 安装包需要 glibc 2.35 或更新版本（Windows 发行版体积约 7 MB；如需启用 `blitz` 引擎可在源码编译时开启 `--features blitz`）。
 
-### 在 Mocon 中使用
-
-1. 解压对应平台的安装包。macOS 和 Linux 可用 `tar -xzf <安装包路径>` 解压并保留执行权限。
-2. 在 Mocon 的「插件 → 已安装」点「复制插件目录」，将解压出的整个 `drj` 目录放进去。
-3. 点「重新加载」，在任务输入框选择「DiRenJie／狄仁杰」，输入上面的 RFC 问题。
-
-### 在终端或其他 Agent 中使用
+### 在终端或 Agent 中使用
 
 在解压出的 `drj` 目录里运行程序。程序接收一句中文或英文请求并输出 JSON。
 
@@ -88,41 +85,48 @@ PDF 摘录带页码。爬取可凭任务编号续跑，也可与上次采集结�
 
 狄仁杰内置公开搜索与官方目录、HTTP 采集、正文提取、同源爬取和引文核验。它会根据任务选择来源，遇到超时、限流或正文缺失时尝试可用的获取方式，并报告缺失的内容。
 
-默认研究用本地规则匹配 `v-for`、`Retry-After` 等完整技术名称。有相关的官方原文时，官方摘录排在前面，补充来源优先展示覆盖新查询词的段落。官方原文尚未覆盖问题时，默认结果会保留独立来源的佐证。中文查找会核对「哪些」「哪个」前后的内容，再根据官方证据决定是否提前返回。指定网址或在请求里写「查完所有候选」时会保留更多摘录。
+### 完整版本的优势
 
-宿主还可以授权独立的搜索、浏览器、正文采集、远程爬取和模型能力。狄仁杰发现并调用已授权的工具，服务账号与密钥由各自的插件或宿主管理。可为经过狄仁杰发出的宿主调用设定费用和 Token 上限。 [插件如何协作](docs/DESIGN.md#插件如何协作) · [Mocon 授权](docs/HOST-CAPABILITIES.md#在-mocon-授权)
+- **零配置开箱即用**：**无需 `drj.config`、无需 API Key 或环境变量**，单二进制即可通过 CLI 或 stdio MCP 接入任意 Agent 宿主。
+- **多路并发与国内直连网络栈**：`web_search` 支持 **`queries`（1–8 路）批量并发检索**；针对中文查询**自动路由国内直连引擎**（`baidu_cn`、`sogou_cn`、`so360_cn`、`toutiao_cn`）并按实时健康度动态优选 Top-3；**默认跟随系统代理并在失败时自动切换 `no_proxy` 重试**，内置 **4 路竞速 HTTPDNS**（自建 Cloudflare Worker 节点 + AliDNS + DNSPod + `1.1.1.1`）。
+- **多层本地提取阶梯与自动下载**：按 **`SiteAdapter -> Obscura -> Chromium -> HttpBrowser -> Chrome Relay`** 阶梯自动降级；内置**测速切通道与断点续传**的浏览器自动下载器（支持 `gh-proxy` / `gitee` / `npmmirror` 兜底）。
+- **纯 Rust 站点直连与垂类扩展**：**无需浏览器即可原生解析**知乎、小红书、B 站（视频/评论/字幕）、YouTube 字幕、V2EX、Reddit、Hacker News 及 `__NEXT_DATA__` 页面，并扩展 `36kr_rss`、`ithome_rss`、`sspai_rss`、`arstechnica_rss`、`openalex`、`arxiv`、`bilibili_video`、`v2ex_hot`、`github_repos` 等垂类数据源。
+- **原生 OCR 与离线语音转写**：内置 **Windows WinRT OCR / macOS Vision OCR**，以及**纯 Rust 16kHz 单声道 WAV 重采样、45 秒分段与系统离线语音识别**（macOS 需在系统设置中开启「听写/Siri」；Linux 暂不支持）。
+- **轻量单二进制与无 SQLite 架构**：采用**内存缓存 + 原子 JSON / 文件锁 JSONL**（可选 `DRJ_TRACE_JSONL=1` 调试埋点），Windows 发行版体积仅 **~7 MB**。
+
+默认研究用本地规则匹配 `v-for`、`Retry-After` 等完整技术名称。有相关的官方原文时，官方摘录排在前面，补充来源优先展示覆盖新查询词的段落。官方原文尚未覆盖问题时，默认结果会保留独立来源的佐证。中文查找会核对「哪些」「哪个」前后的内容，再根据官方证据决定是否提前返回。指定网址或在请求里写「查完所有候选」时会保留更多摘录。
 
 ## 公开评测
 
-v0.29.6 全量回归在 Windows x64 上重新运行了同一套公网主集、官方文档搜索、扩展阅读、固定 HTML 和 PDF 共 520 条记录，另含 14 个高可用与 Relay 场景共 70 次运行。各组加粗显示较优的成绩。对照基线为 DDGS 9.16.1（Yahoo）、Crawl4AI 0.9.6 和 pypdf 7.2.0。首页图表全部采用稳定的 PNG 输出，Mermaid 交互图表保留在独立结果文档中，详细表格默认折叠。 [语料、评测报告与复现](bench/README.md)
+v0.29.7 在 Windows x64 上完成了高可用与 Relay（14 场景 × 5 次 = 70 次）、130 页 Mozilla Readability 离线正文提取、离线 PDF 提取与新增特性微基准复测；公网搜索、在线阅读、爬取与研究套件沿用对应语料评测。各组加粗显示较优的成绩。对照基线为 DDGS 9.16.1（Yahoo）、Crawl4AI 0.9.6 和 pypdf 7.2.0。首页图表全部采用稳定的 PNG 输出，详细表格默认折叠。 [语料、评测报告与复现](bench/README.md)
 
-[![v0.29.6 全量回归测评重点分数](docs/assets/bench/v0.29.6-benchmark-scores.png)](docs/assets/bench/v0.29.6-benchmark-scores.png)
+[![v0.29.7 测评重点分数](docs/assets/bench/v0.29.7-benchmark-scores.png)](docs/assets/bench/v0.29.7-benchmark-scores.png)
 
 ### 高可用与 Relay
 
-[![v0.29.6 高可用与 Relay 场景耗时与通过率](docs/assets/bench/v0.29.6-ha-relay.png)](docs/assets/bench/v0.29.6-ha-relay.png)
+[![v0.29.7 高可用与 Relay 场景耗时与通过率](docs/assets/bench/v0.29.7-ha-relay.png)](docs/assets/bench/v0.29.7-ha-relay.png)
 
-14 个场景共运行 70 次，全部通过（100%）。可重试引擎回退 P95 为 169.7 ms，家庭节点会话交接 P95 为 254.0 ms，交接失败不重放 P95 为 155.0 ms。
+14 个场景共运行 70 次，全部通过（100%）。单次运行 P50 为 **0.58–0.71 ms**，P95 为 **0.62–1.10 ms**。
 
 <details>
 <summary>展开高可用与 Relay 详细表格（14 个场景 · 70 次运行）</summary>
 
 | 场景 | P50 ms | P95 ms | 通过率 |
 |---|---:|---:|---:|
-| Profile 隔离 | 137.7 | 142.1 | 100% |
-| 引擎参数校验 | 139.9 | 142.2 | 100% |
-| 挑战页识别 | 155.1 | 163.7 | 100% |
-| 挑战页不重放引擎 | 150.8 | 152.1 | 100% |
-| 可重试引擎回退 | 160.1 | 169.7 | 100% |
-| 已有目标不重放 | 148.9 | 154.1 | 100% |
-| 不可重试错误不回退 | 147.8 | 163.2 | 100% |
-| 家庭节点会话交接 | 149.0 | 254.0 | 100% |
-| 交接失败不重放 | 151.6 | 155.0 | 100% |
-| Relay 会话快照 | 148.8 | 164.9 | 100% |
-| 空会话列表 | 147.8 | 160.1 | 100% |
-| 会话浏览器读取 | 148.9 | 160.0 | 100% |
-| 授权站点拒绝 | 142.2 | 153.1 | 100% |
-| 缺失浏览器能力 | 135.0 | 138.0 | 100% |
+| Profile 隔离 | 0.64 | 1.10 | 100% |
+| 引擎参数校验 | 0.62 | 0.65 | 100% |
+| 挑战页识别 | 0.71 | 0.90 | 100% |
+| 挑战页不重放引擎 | 0.68 | 0.70 | 100% |
+| 可重试引擎回退 | 0.67 | 0.75 | 100% |
+| 已有目标不重放 | 0.67 | 0.74 | 100% |
+| 不可重试错误不回退 | 0.60 | 0.64 | 100% |
+| 家庭节点会话交接 | 0.67 | 0.73 | 100% |
+| 交接失败不重放 | 0.67 | 0.69 | 100% |
+| Relay 会话快照 | 0.67 | 0.70 | 100% |
+| 空会话列表 | 0.64 | 0.69 | 100% |
+| 会话浏览器读取 | 0.64 | 0.72 | 100% |
+| 授权站点拒绝 | 0.67 | 0.69 | 100% |
+| 缺失浏览器能力 | 0.58 | 0.62 | 100% |
 
 </details>
 
@@ -172,14 +176,32 @@ v0.29.6 全量回归在 Windows x64 上重新运行了同一套公网主集、�
 
 | 指标 | DRJ | Crawl4AI |
 |---|---:|---:|
-| 可用率 | 98.5% | **100.0%** |
-| 正文精确率 | **86.6%** | 70.5% |
-| 正文召回 | 97.5% | **98.7%** |
-| 正文 F1 | **90.4%** | 78.3% |
-| P50 毫秒 | **18.99** | 40.49 |
-| P95 毫秒 | 183.57 | **166.05** |
+| 可用率 | 100.0% | 100.0% |
+| 正文精确率 | **87.6%** | 70.5% |
+| 正文召回 | **98.9%** | 98.7% |
+| 正文 F1 | **91.5%** | 78.3% |
+| P50 毫秒 | **7.48** | 47.31 |
+| P95 毫秒 | **28.94** | 175.16 |
 
 两款工具读取同一份 Mozilla Readability HTML 归档，按页计算后对 130 页等权平均。 [运行配置](bench/data/readability/run.json) · [逐页结果](bench/data/readability/samples.jsonl)
+
+</details>
+
+### 新增特性离线基准（v0.29.7）
+
+[![v0.29.7 新增特性离线基准卡片](docs/assets/bench/v0.29.7-offline-features.png)](docs/assets/bench/v0.29.7-offline-features.png)
+
+<details>
+<summary>展开新增特性离线基准（SiteAdapter · 音频重采样 · JSONL 存储 · 离线 PDF）</summary>
+
+| 项目 | 样本 / 迭代 | 平均 / P50 耗时或体积 | 说明 |
+|---|---:|---:|---|
+| 纯 Rust `SiteAdapter` 提取 | 200 次 | **67.2 μs**（0.07 ms） | 覆盖 B 站/YouTube 字幕、知乎、小红书、Reddit、HN、`__NEXT_DATA__` |
+| 国内 4 引擎解析 + Top-3 排序 | 200 次 | **17.1 μs**（0.02 ms） | 百度 / 搜狗 / 360 / 头条结果解析与健康度动态排序 |
+| 16kHz 单声道 WAV 重采样与分段 | 20 次 | **6.21 ms** | 10 秒 48kHz 立体声 WAV 转 16kHz 单声道 + 45 秒分段 |
+| 无 SQLite JSONL 快照读写 | 100 次 | **1.53 ms** | 原子写入 + 内存缓存回读校验 |
+| 离线 PDF 提取（`drj-f1040-repro.pdf`） | 5 次 | **121.85 ms**（pypdf 7.2.0 为 269.49 ms） | 同一份 IRS 1040 PDF 字节输入 |
+| Release 单二进制体积（`drj.exe`） | — | **6.97 MB**（8 路分片规划 0.23 μs） | `opt-level="s"` + LTO 轻量单文件构建 |
 
 </details>
 
@@ -244,8 +266,6 @@ v0.29.6 全量回归在 Windows x64 上重新运行了同一套公网主集、�
 - [高可用与 Relay 结果（含 Mermaid 图表）](bench/USABILITY-RESULTS-20261209.md)
 - [开源能力对照与完成度矩阵](bench/COMPETITIVE.md)
 - [benchmark 复现说明与历史归档](bench/README.md)
-
-授权站点清单、Profile 加密、凭据隔离和家庭节点 Relay 由 Mocon 宿主管理。Filens 只作为外部对照库，未接入 DRJ 或 Mocon 运行链路。
 
 [MIT License](LICENSE)
 
