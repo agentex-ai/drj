@@ -8,21 +8,24 @@ use serde_json::{Value, json};
 
 #[test]
 fn packaged_stdio_manifest_and_static_worker() -> Result<()> {
-    let mut render = Command::new(env!("CARGO_BIN_EXE_drj"))
-        .arg("--render-worker")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    render
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(include_bytes!("fixtures/visible.html"))?;
-    let rendered = render.wait_with_output()?;
-    assert!(rendered.status.success());
-    let html = String::from_utf8(rendered.stdout)?;
-    assert!(html.contains("可逐字核对"));
-    assert!(!html.contains("INVISIBLE DECOY"));
+    #[cfg(feature = "blitz")]
+    {
+        let mut render = Command::new(env!("CARGO_BIN_EXE_drj"))
+            .arg("--render-worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        render
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(include_bytes!("fixtures/visible.html"))?;
+        let rendered = render.wait_with_output()?;
+        assert!(rendered.status.success());
+        let html = String::from_utf8(rendered.stdout)?;
+        assert!(html.contains("可逐字核对"));
+        assert!(!html.contains("INVISIBLE DECOY"));
+    }
     let manifest: toml::Value = toml::from_str(include_str!("../plugin.toml"))?;
     let expected: Vec<_> = manifest["mcp_server"]["tools"]
         .as_array()
@@ -90,7 +93,10 @@ fn packaged_stdio_manifest_and_static_worker() -> Result<()> {
     assert!(extraction.status.success());
     let result: Value = serde_json::from_slice(&extraction.stdout)?;
     let markdown = result["markdown"].as_str().unwrap();
+    #[cfg(feature = "blitz")]
     assert_eq!(result["method"], "blitz_static");
+    #[cfg(not(feature = "blitz"))]
+    assert_eq!(result["method"], "http_markdown");
     assert!(markdown.contains("Public paragraph survives rendering."));
     assert!(markdown.contains("`<value>`"));
     assert!(!markdown.contains("INVISIBLE DECOY") && !markdown.contains("ERROR:"));
