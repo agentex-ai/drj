@@ -370,7 +370,8 @@ struct FetchArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadArgs {
-    url: String,
+    url: Option<String>,
+    urls: Option<Vec<String>>,
     extract: Option<extract::ExtractOptions>,
     browser_target_id: Option<String>,
 }
@@ -450,9 +451,9 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "web_read",
-            "Read the original text at a public webpage or a PDF with a text layer. Get a citable snapshot and PDF page locations, or pull specific fields from HTML and JSON.",
-            json!({"url":url,"browser_target_id":{"type":"string","maxLength":128,"description":"Reuse an authorized browser tab/session for login, challenge, or dynamic pages."},"extract":{"type":"object","properties":{"fields":fields},"additionalProperties":false},"host_budget":host_budget}),
-            &["url"],
+            "Read the original text at one or more public webpages (up to 8 concurrently) or a PDF with a text layer. Get a citable snapshot and PDF page locations, or pull specific fields from HTML and JSON.",
+            json!({"url":url,"urls":{"type":"array","minItems":1,"maxItems":8,"items":url,"description":"Batch of 1–8 public URLs to read concurrently."},"browser_target_id":{"type":"string","maxLength":128,"description":"Reuse an authorized browser tab/session for login, challenge, or dynamic pages."},"extract":{"type":"object","properties":{"fields":fields},"additionalProperties":false},"host_budget":host_budget}),
+            &[],
         ),
         tool(
             "web_discover",
@@ -714,15 +715,75 @@ impl Engine {
                         "invalid_arguments: browser_target_id is invalid"
                     );
                 }
-                if let Some(extract) = args.extract {
-                    ensure!(
-                        args.browser_target_id.is_none(),
-                        "invalid_arguments: browser_target_id cannot be combined with extract"
-                    );
-                    return self.extract(&args.url, extract.fields).await;
+                match (args.url, args.urls) {
+                    (Some(url), None) => {
+                        if let Some(extract) = args.extract {
+                            ensure!(
+                                args.browser_target_id.is_none(),
+                                "invalid_arguments: browser_target_id cannot be combined with extract"
+                            );
+                            return self.extract(&url, extract.fields).await;
+                        }
+                        self.read_public(web_url(&url)?, args.browser_target_id.as_deref())
+                            .await
+                    }
+                    (None, Some(urls)) => {
+                        ensure!(
+                            (1..=8).contains(&urls.len()),
+                            "invalid_arguments: urls must contain 1–8 URLs"
+                        );
+                        ensure!(
+                            args.extract.is_none(),
+                            "invalid_arguments: urls cannot be combined with extract"
+                        );
+                        let started = tokio::time::Instant::now();
+                        let parsed: Vec<url::Url> = urls
+                            .iter()
+                            .map(|u| web_url(u))
+                            .collect::<Result<Vec<_>>>()?;
+                        let target_id = args.browser_target_id.as_deref();
+                        let mut pending: Vec<_> = parsed
+                            .into_iter()
+                            .map(|u| {
+                                let label = u.to_string();
+                                Some(Box::pin(async move {
+                                    match self.read_public(u, target_id).await {
+                                        Ok(val) => val,
+                                        Err(err) => json!({
+                                            "status": "unavailable",
+                                            "url": label,
+                                            "reason": err.to_string(),
+                                        }),
+                                    }
+                                }))
+                            })
+                            .collect();
+                        let mut ordered = vec![Value::Null; pending.len()];
+                        while pending.iter().any(Option::is_some) {
+                            let (idx, val) = std::future::poll_fn(|cx| {
+                                for (idx, slot) in pending.iter_mut().enumerate() {
+                                    if let Some(fut) = slot
+                                        && let std::task::Poll::Ready(val) = fut.as_mut().poll(cx)
+                                    {
+                                        *slot = None;
+                                        return std::task::Poll::Ready((idx, val));
+                                    }
+                                }
+                                std::task::Poll::Pending
+                            })
+                            .await;
+                            ordered[idx] = val;
+                        }
+                        Ok(json!({
+                            "status": "ok",
+                            "results": ordered,
+                            "timing": {
+                                "total_ms": started.elapsed().as_millis(),
+                            }
+                        }))
+                    }
+                    _ => anyhow::bail!("invalid_arguments: pass either url or urls"),
                 }
-                self.read_public(web_url(&args.url)?, args.browser_target_id.as_deref())
-                    .await
             }
             "web_discover" => {
                 let args: DiscoverArgs = argument(args)?;
@@ -1022,7 +1083,7 @@ impl Engine {
             && !reading.truncated
             && !session_bound
             && reading.host_trace.is_none()
-            && !reading.attempts.contains(&"blitz_unavailable")
+            && (!cfg!(feature = "blitz") || !reading.attempts.contains(&"blitz_unavailable"))
             && let Some(source_id) = output["source_id"].as_str()
         {
             store::CachedRead {
