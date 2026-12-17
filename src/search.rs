@@ -171,11 +171,15 @@ impl Engine {
             _ => {
                 let (mut coverage, mut attempts, mut pools) =
                     self.focused_sources(category, query, language).await?;
-                let has_usable = pools.iter().any(|(_, hits)| {
-                    hits.iter()
-                        .any(|(url, _, _)| net::in_domain(url, scope.as_deref()))
-                });
-                if !has_usable {
+                let enough = enough_hits(
+                    pools
+                        .iter()
+                        .flat_map(|(_, hits)| hits)
+                        .filter(|hit| net::in_domain(&hit.0, scope.as_deref())),
+                    &terms,
+                    limit,
+                );
+                if !enough {
                     let (fb_coverage, fb_attempts, fb_pools) = self
                         .web_sources(query, language, region, limit, &terms, scope.as_deref())
                         .await?;
@@ -463,6 +467,7 @@ impl Engine {
         let budget = Duration::from_secs(8);
         match category {
             Category::News => {
+                let news_budget = budget.min(Duration::from_secs(3));
                 if language == "zh" {
                     let (
                         (kr_status, kr_hits),
@@ -471,11 +476,11 @@ impl Engine {
                         (wiki_status, wiki_hits),
                         (bbc_status, bbc_hits),
                     ) = tokio::join!(
-                        self.search_attempt("36kr_rss", Url::parse("https://36kr.com/feed")?, budget),
-                        self.search_attempt("ithome_rss", Url::parse("https://www.ithome.com/rss/")?, budget),
-                        self.search_attempt("sspai_rss", Url::parse("https://sspai.com/feed")?, budget),
-                        self.search_attempt("wikinews", wiki_search("zh.wikinews.org", query, "0")?, budget),
-                        self.search_attempt("bbc_rss", Url::parse("https://feeds.bbci.co.uk/zhongwen/simp/rss.xml")?, budget),
+                        self.search_attempt("36kr_rss", Url::parse("https://36kr.com/feed")?, news_budget),
+                        self.search_attempt("ithome_rss", Url::parse("https://www.ithome.com/rss/")?, news_budget),
+                        self.search_attempt("sspai_rss", Url::parse("https://sspai.com/feed")?, news_budget),
+                        self.search_attempt("wikinews", wiki_search("zh.wikinews.org", query, "0")?, news_budget),
+                        self.search_attempt("bbc_rss", Url::parse("https://feeds.bbci.co.uk/zhongwen/simp/rss.xml")?, news_budget),
                     );
                     Ok((
                         "zh_news_feeds",
@@ -491,9 +496,9 @@ impl Engine {
                 } else {
                     let ((wiki_status, wiki_hits), (bbc_status, bbc_hits), (ars_status, ars_hits)) =
                         tokio::join!(
-                            self.search_attempt("wikinews", wiki_search("en.wikinews.org", query, "0")?, budget),
-                            self.search_attempt("bbc_rss", Url::parse("https://feeds.bbci.co.uk/news/rss.xml")?, budget),
-                            self.search_attempt("arstechnica_rss", Url::parse("https://feeds.arstechnica.com/arstechnica/index")?, budget),
+                            self.search_attempt("wikinews", wiki_search("en.wikinews.org", query, "0")?, news_budget),
+                            self.search_attempt("bbc_rss", Url::parse("https://feeds.bbci.co.uk/news/rss.xml")?, news_budget),
+                            self.search_attempt("arstechnica_rss", Url::parse("https://feeds.arstechnica.com/arstechnica/index")?, news_budget),
                         );
                     Ok((
                         "news_feeds",
@@ -507,6 +512,7 @@ impl Engine {
                 }
             }
             Category::Academic => {
+                let acad_budget = budget.min(Duration::from_secs(3));
                 let crossref_url = Url::parse_with_params(
                     "https://api.crossref.org/works",
                     &[
@@ -529,9 +535,9 @@ impl Engine {
                     ],
                 )?;
                 let ((cr_s, cr_h), (oa_s, oa_h), (ax_s, ax_h)) = tokio::join!(
-                    self.search_attempt("crossref", crossref_url, budget),
-                    self.search_attempt("openalex", openalex_url, budget),
-                    self.search_attempt("arxiv", arxiv_url, budget),
+                    self.search_attempt("crossref", crossref_url, acad_budget),
+                    self.search_attempt("openalex", openalex_url, acad_budget),
+                    self.search_attempt("arxiv", arxiv_url, acad_budget),
                 );
                 Ok((
                     "scholarly_metadata",
