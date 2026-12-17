@@ -375,7 +375,6 @@ impl Engine {
             ],
         )?;
         let reference = reference::request(query, language, region)?;
-        let has_reference = reference.is_some();
         let mut sources: Vec<(&'static str, Url)> = Vec::new();
         if language == "zh" {
             let candidates = [
@@ -447,19 +446,7 @@ impl Engine {
                 (attempt, hits)
             })));
         }
-        let primary = collect_primary(pending, &providers, terms, limit, scope);
-        let brave = Url::parse_with_params(
-            "https://search.brave.com/search",
-            &[("q", query), ("country", region), ("search_lang", language)],
-        )?;
-        let backup = self.search_attempt("brave_web", brave, Duration::from_secs(7));
-        tokio::pin!(primary, backup);
-        let (completed, backup_result, hedged) = delayed_backup(
-            primary.as_mut(),
-            backup.as_mut(),
-            Duration::from_millis(if has_reference || language == "zh" { 1_200 } else { 600 }),
-        )
-        .await;
+        let completed = collect_primary(pending, &providers, terms, limit, scope).await;
         let (mut attempts, mut pools): (Vec<_>, Vec<_>) = completed
             .into_iter()
             .zip(providers.iter().copied())
@@ -469,9 +456,6 @@ impl Engine {
         let reference_available = pools.iter().any(|(provider, hits)| {
             provider.ends_with("_docs") && hits.iter().any(|hit| in_scope(&hit))
         });
-        let early = attempts
-            .iter()
-            .any(|attempt| attempt["status"] == "search_cutoff");
         let relevant = |hit: &Hit| in_scope(&hit) && relevance(&hit.0, &hit.1, &hit.2, terms) > 0.0;
         let enough = enough_hits(
             pools.iter().flat_map(|(_, hits)| hits).filter(in_scope),
@@ -488,22 +472,17 @@ impl Engine {
             .unwrap_or(0);
         if !reference_available
             && (!enough || (!has_secondary_hit && primary_count < limit.min(5)))
-            && (!early || backup_result.is_some())
         {
-            let (mut outcome, hits) = match backup_result {
-                Some(result) => result,
-                None => backup.await,
-            };
-            outcome["route"] = json!(if hedged { "hedged" } else { "fallback" });
+            let brave = Url::parse_with_params(
+                "https://search.brave.com/search",
+                &[("q", query), ("country", region), ("search_lang", language)],
+            )?;
+            let (mut outcome, hits) = self
+                .search_attempt("brave_web", brave, Duration::from_secs(7))
+                .await;
+            outcome["route"] = json!("fallback");
             attempts.push(outcome);
             pools.push(("brave_web", hits));
-        } else if hedged {
-            let mut outcome = backup_result
-                .map(|(trace, _)| trace)
-                .unwrap_or_else(|| json!({"provider":"brave_web","status":"not_needed"}));
-            outcome["route"] = json!("hedged");
-            outcome["used"] = json!(false);
-            attempts.push(outcome);
         }
         let coverage = if reference_available {
             "general_with_references"
@@ -840,6 +819,7 @@ fn enough_hits<'a>(
         >= limit.min(3)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn delayed_backup<P, B>(
     mut primary: Pin<&mut impl Future<Output = P>>,
     backup: Pin<&mut impl Future<Output = B>>,
