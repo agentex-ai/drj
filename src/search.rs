@@ -533,27 +533,68 @@ impl Engine {
                 Ok(("wikimedia_commons", vec![attempt], vec![("commons", hits)]))
             }
             Category::Videos => {
+                let sepia_budget = budget.min(Duration::from_secs(3));
                 let sepia_url = Url::parse_with_params(
                     "https://sepiasearch.org/api/v1/search/videos",
                     &[("search", query), ("count", "10")],
+                )?;
+                let video_query = format!("{query} (peertube OR youtube OR bilibili OR vimeo OR video)");
+                let region = if language == "zh" { "CN" } else { "US" };
+                let bing_url = Url::parse_with_params(
+                    "https://www.bing.com/search",
+                    &[
+                        ("q", video_query.as_str()),
+                        ("setlang", language),
+                        ("cc", region),
+                        ("count", "10"),
+                    ],
                 )?;
                 if language == "zh" {
                     let bili_url = Url::parse_with_params(
                         "https://api.bilibili.com/x/web-interface/search/type",
                         &[("search_type", "video"), ("keyword", query), ("page", "1")],
                     )?;
-                    let ((bili_s, bili_h), (sepia_s, sepia_h)) = tokio::join!(
-                        self.search_attempt("bilibili_video", bili_url, budget),
-                        self.search_attempt("sepiasearch", sepia_url, budget),
+                    let baidu_url = Url::parse_with_params(
+                        "https://www.baidu.com/s",
+                        &[("wd", video_query.as_str()), ("rn", "10")],
+                    )?;
+                    let ((bili_s, bili_h), (sepia_s, sepia_h), (bing_s, bing_h), (baidu_s, baidu_h)) =
+                        tokio::join!(
+                            self.search_attempt("bilibili_video", bili_url, budget),
+                            self.search_attempt("sepiasearch", sepia_url, sepia_budget),
+                            self.search_attempt("bing", bing_url, budget),
+                            self.search_attempt("baidu_cn", baidu_url, budget),
+                        );
+                    Ok((
+                        "video_search",
+                        vec![bili_s, sepia_s, bing_s, baidu_s],
+                        vec![
+                            ("bilibili_video", bili_h),
+                            ("sepiasearch", sepia_h),
+                            ("bing", bing_h),
+                            ("baidu_cn", baidu_h),
+                        ],
+                    ))
+                } else {
+                    let duck_market = format!("{region}-{language}");
+                    let duck_url = Url::parse_with_params(
+                        "https://html.duckduckgo.com/html/",
+                        &[("q", video_query.as_str()), ("kl", duck_market.as_str())],
+                    )?;
+                    let ((sepia_s, sepia_h), (bing_s, bing_h), (duck_s, duck_h)) = tokio::join!(
+                        self.search_attempt("sepiasearch", sepia_url, sepia_budget),
+                        self.search_attempt("bing", bing_url, budget),
+                        self.search_attempt("duckduckgo", duck_url, budget),
                     );
                     Ok((
                         "video_search",
-                        vec![bili_s, sepia_s],
-                        vec![("bilibili_video", bili_h), ("sepiasearch", sepia_h)],
+                        vec![sepia_s, bing_s, duck_s],
+                        vec![
+                            ("sepiasearch", sepia_h),
+                            ("bing", bing_h),
+                            ("duckduckgo", duck_h),
+                        ],
                     ))
-                } else {
-                    let (attempt, hits) = self.search_attempt("sepiasearch", sepia_url, budget).await;
-                    Ok(("peertube", vec![attempt], vec![("sepiasearch", hits)]))
                 }
             }
             Category::Social => {
