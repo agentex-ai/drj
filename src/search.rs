@@ -169,25 +169,80 @@ impl Engine {
                 (coverage, attempts, pools)
             }
             _ => {
-                let (mut coverage, mut attempts, mut pools) =
-                    self.focused_sources(category, query, language).await?;
-                let enough = enough_hits(
-                    pools
-                        .iter()
-                        .flat_map(|(_, hits)| hits)
-                        .filter(|hit| net::in_domain(&hit.0, scope.as_deref())),
-                    &terms,
-                    limit,
-                );
-                if !enough {
-                    let (fb_coverage, fb_attempts, fb_pools) = self
-                        .web_sources(query, language, region, limit, &terms, scope.as_deref())
-                        .await?;
-                    attempts.extend(fb_attempts);
-                    pools.extend(fb_pools);
-                    coverage = fb_coverage;
+                let fallback_query = if matches!(category, Category::Videos)
+                    && !query.to_ascii_lowercase().contains("video")
+                    && !query.contains("视频")
+                {
+                    format!("{query} video")
+                } else {
+                    query.to_owned()
+                };
+                let has_enough = |pools: &[(&'static str, Vec<Hit>)]| {
+                    enough_hits(
+                        pools
+                            .iter()
+                            .flat_map(|(_, hits)| hits)
+                            .filter(|hit| net::in_domain(&hit.0, scope.as_deref())),
+                        &terms,
+                        limit,
+                    )
+                };
+                let primary = self.focused_sources(category, query, language);
+                tokio::pin!(primary);
+                if let Ok(res) = tokio::time::timeout(Duration::from_millis(400), primary.as_mut()).await {
+                    let (mut coverage, mut attempts, mut pools) = res?;
+                    if !has_enough(&pools) {
+                        let (fb_coverage, fb_attempts, fb_pools) = self
+                            .web_sources(
+                                &fallback_query,
+                                language,
+                                region,
+                                limit,
+                                &terms,
+                                scope.as_deref(),
+                            )
+                            .await?;
+                        attempts.extend(fb_attempts);
+                        pools.extend(fb_pools);
+                        coverage = fb_coverage;
+                    }
+                    (coverage, attempts, pools)
+                } else {
+                    let backup = self.web_sources(
+                        &fallback_query,
+                        language,
+                        region,
+                        limit,
+                        &terms,
+                        scope.as_deref(),
+                    );
+                    tokio::pin!(backup);
+                    tokio::select! {
+                        res = primary.as_mut() => {
+                            let (mut coverage, mut attempts, mut pools) = res?;
+                            if !has_enough(&pools) {
+                                let (fb_coverage, fb_attempts, fb_pools) = backup.await?;
+                                attempts.extend(fb_attempts);
+                                pools.extend(fb_pools);
+                                coverage = fb_coverage;
+                            }
+                            (coverage, attempts, pools)
+                        }
+                        fb = backup.as_mut() => {
+                            let (fb_coverage, fb_attempts, fb_pools) = fb?;
+                            if let Ok(Ok((p_coverage, mut p_attempts, mut p_pools))) =
+                                tokio::time::timeout(Duration::from_millis(250), primary.as_mut()).await
+                            {
+                                let cov = if has_enough(&p_pools) { p_coverage } else { fb_coverage };
+                                p_attempts.extend(fb_attempts);
+                                p_pools.extend(fb_pools);
+                                (cov, p_attempts, p_pools)
+                            } else {
+                                (fb_coverage, fb_attempts, fb_pools)
+                            }
+                        }
+                    }
                 }
-                (coverage, attempts, pools)
             }
         };
         let sources_ms = sources_started.elapsed().as_millis();
@@ -198,6 +253,9 @@ impl Engine {
             }
         }
         let mut results = merge(pools, limit, keyword_query, &terms);
+        if matches!(category, Category::Videos) {
+            results.sort_by_key(|item| !item["url"].as_str().is_some_and(is_video_url));
+        }
         if !host_capability.is_null() {
             for hit in &mut results {
                 let metadata = hit["url"].as_str().and_then(|url| hit_metadata.get(url));
@@ -745,6 +803,23 @@ async fn collect_primary(
             })
         })
         .collect()
+}
+
+fn is_video_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("youtube.com/watch")
+        || lower.contains("youtu.be/")
+        || lower.contains("bilibili.com/video/")
+        || lower.contains("vimeo.com/")
+        || lower.contains("peertube")
+        || lower.contains("dailymotion.com/video")
+        || lower.contains("twitch.tv/")
+        || lower.contains("odysee.com/")
+        || lower.contains("rumble.com/")
+        || lower.contains("/w/")
+        || lower.contains("/watch?")
+        || lower.contains("/videos/")
+        || lower.contains("/video/")
 }
 
 fn enough_hits<'a>(
