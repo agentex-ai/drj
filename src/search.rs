@@ -189,7 +189,7 @@ impl Engine {
                 };
                 let primary = self.focused_sources(category, query, language);
                 tokio::pin!(primary);
-                if let Ok(res) = tokio::time::timeout(Duration::from_millis(400), primary.as_mut()).await {
+                if let Ok(res) = tokio::time::timeout(Duration::from_millis(200), primary.as_mut()).await {
                     let (mut coverage, mut attempts, mut pools) = res?;
                     if !has_enough(&pools) {
                         let (fb_coverage, fb_attempts, fb_pools) = self
@@ -231,7 +231,7 @@ impl Engine {
                         fb = backup.as_mut() => {
                             let (fb_coverage, fb_attempts, fb_pools) = fb?;
                             if let Ok(Ok((p_coverage, mut p_attempts, mut p_pools))) =
-                                tokio::time::timeout(Duration::from_millis(250), primary.as_mut()).await
+                                tokio::time::timeout(Duration::from_millis(150), primary.as_mut()).await
                             {
                                 let cov = if has_enough(&p_pools) { p_coverage } else { fb_coverage };
                                 p_attempts.extend(fb_attempts);
@@ -473,16 +473,21 @@ impl Engine {
             .iter()
             .any(|attempt| attempt["status"] == "search_cutoff");
         let relevant = |hit: &Hit| in_scope(&hit) && relevance(&hit.0, &hit.1, &hit.2, terms) > 0.0;
+        let enough = enough_hits(
+            pools.iter().flat_map(|(_, hits)| hits).filter(in_scope),
+            terms,
+            limit,
+        );
         let has_secondary_hit = pools
             .iter()
             .skip(1)
             .any(|(_, hits)| hits.iter().any(|hit| in_scope(&hit)));
+        let primary_count = pools
+            .first()
+            .map(|(_, hits)| hits.iter().filter(|hit| in_scope(hit)).count())
+            .unwrap_or(0);
         if !reference_available
-            && (!enough_hits(
-                pools.iter().flat_map(|(_, hits)| hits).filter(in_scope),
-                terms,
-                limit,
-            ) || !has_secondary_hit)
+            && (!enough || (!has_secondary_hit && primary_count < limit.min(5)))
             && (!early || backup_result.is_some())
         {
             let (mut outcome, hits) = match backup_result {
@@ -783,10 +788,10 @@ async fn collect_primary(
                 .iter()
                 .enumerate()
                 .any(|(i, p)| p.ends_with("_docs") && outcomes[i].is_none());
-            let floor_ms = if waiting_reference { 1_200 } else { 350 };
+            let floor_ms = if waiting_reference { 1_200 } else { 280 };
             cutoff = Some(
                 (started + Duration::from_millis(floor_ms))
-                    .max(Deadline::now() + Duration::from_millis(150)),
+                    .max(Deadline::now() + Duration::from_millis(80)),
             );
         }
     }
@@ -1112,9 +1117,14 @@ fn brave_destination(base: &Url, html: &str) -> Option<Url> {
     net::link(base, doc.select(destination).next()?.attr("href")?)
 }
 
+fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
+}
+
 fn strip_heavy_tags(html: &str) -> String {
-    let lower = html.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
+    let bytes = html.as_bytes();
     let mut out = String::with_capacity(html.len().min(256 * 1024));
     let mut pos = 0usize;
     while pos < bytes.len() {
@@ -1124,18 +1134,19 @@ fn strip_heavy_tags(html: &str) -> String {
         };
         let lt = pos + rel_lt;
         out.push_str(&html[pos..lt]);
-        let rest = &lower[lt..];
-        let close_tag = if rest.starts_with("<script") {
-            Some("</script>")
-        } else if rest.starts_with("<style") {
-            Some("</style>")
-        } else if rest.starts_with("<svg") {
-            Some("</svg>")
+        let rest = &bytes[lt..];
+        let close_tag: Option<&[u8]> = if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case(b"<script")
+        {
+            Some(b"</script>")
+        } else if rest.len() >= 6 && rest[..6].eq_ignore_ascii_case(b"<style") {
+            Some(b"</style>")
+        } else if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(b"<svg") {
+            Some(b"</svg>")
         } else {
             None
         };
         if let Some(end_marker) = close_tag {
-            if let Some(rel_end) = rest.find(end_marker) {
+            if let Some(rel_end) = find_ascii_ci(rest, end_marker) {
                 pos = lt + rel_end + end_marker.len();
             } else {
                 break;
