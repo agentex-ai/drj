@@ -411,7 +411,7 @@ async fn resolve_httpdns_record(
     record: &str,
 ) -> Vec<SocketAddr> {
     let mut response = None;
-    for no_proxy in [true, false] {
+    for no_proxy in [false, true] {
         let Ok(doh) = pooled_client(resolver, &[], no_proxy) else {
             continue;
         };
@@ -571,10 +571,9 @@ fn build_get_request(
 }
 
 async fn send(url: Url, validators: Option<&Validators>, accept: &str) -> Result<Response> {
-    let addresses = resolve_public_addrs(&url).await?;
     health::request();
     let response = match build_get_request(
-        pooled_client(&url, &addresses, true)?,
+        pooled_client(&url, &[], false)?,
         url.clone(),
         validators,
         accept,
@@ -583,16 +582,19 @@ async fn send(url: Url, validators: Option<&Validators>, accept: &str) -> Result
     .await
     {
         Ok(response) => response,
-        Err(_) => build_get_request(
-            pooled_client(&url, &addresses, false)?,
-            url,
-            validators,
-            accept,
-        )
-        .send()
-        .await
-        .map_err(reqwest::Error::without_url)
-        .context("network_error")?,
+        Err(_) => {
+            let addresses = resolve_public_addrs(&url).await?;
+            build_get_request(
+                pooled_client(&url, &addresses, true)?,
+                url,
+                validators,
+                accept,
+            )
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .context("network_error")?
+        }
     };
     if validators.is_some() && response.status() == StatusCode::NOT_MODIFIED {
         health::revalidated();
@@ -656,8 +658,7 @@ pub async fn fetch(url: Url, scope: Option<&Origin>) -> Result<Page> {
 
 pub(crate) async fn fetch_browser_like(url: &Url) -> Option<String> {
     let url = web_url(url.as_str()).ok()?;
-    let addresses = resolve_public_addrs(&url).await.ok()?;
-    let client = pooled_client(&url, &addresses, true).ok()?;
+    let client = pooled_client(&url, &[], false).ok()?;
     let build = |c: Client| {
         c.get(url.clone())
             .timeout(Duration::from_secs(10))
@@ -672,8 +673,9 @@ pub(crate) async fn fetch_browser_like(url: &Url) -> Option<String> {
     let mut response = match build(client).send().await {
         Ok(resp) => resp,
         Err(_) => {
-            let via_proxy = pooled_client(&url, &addresses, false).ok()?;
-            build(via_proxy).send().await.ok()?
+            let addresses = resolve_public_addrs(&url).await.ok()?;
+            let direct = pooled_client(&url, &addresses, true).ok()?;
+            build(direct).send().await.ok()?
         }
     };
     if !response.status().is_success() {
