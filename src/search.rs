@@ -1049,7 +1049,21 @@ async fn brave_hits(base: &Url, raw: &str) -> Vec<Hit> {
     static SUMMARY: std::sync::OnceLock<Selector> = std::sync::OnceLock::new();
     let mut pending = JoinSet::new();
     let hits: Vec<_> = {
-        let doc = Html::parse_document(raw);
+        let slice = if let Some(marker) = raw
+            .find("data-type=\"web\"")
+            .or_else(|| raw.find("data-type=web"))
+        {
+            let start = raw[..marker].rfind("<div").unwrap_or(marker);
+            let end = raw[start..]
+                .find("</main>")
+                .map(|rel| start + rel + 7)
+                .unwrap_or_else(|| raw.len().min(start + 512 * 1024));
+            &raw[start..end]
+        } else {
+            raw
+        };
+        let stripped = strip_heavy_tags(slice);
+        let doc = Html::parse_fragment(&stripped);
         let row = sel(&ROW, ".snippet[data-type=web]");
         let title = sel(&TITLE, ".search-snippet-title");
         let anchor = sel(&ANCHOR, "a.l1[href]");
@@ -1098,6 +1112,42 @@ fn brave_destination(base: &Url, html: &str) -> Option<Url> {
     net::link(base, doc.select(destination).next()?.attr("href")?)
 }
 
+fn strip_heavy_tags(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out = String::with_capacity(html.len().min(256 * 1024));
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let Some(rel_lt) = bytes[pos..].iter().position(|&b| b == b'<') else {
+            out.push_str(&html[pos..]);
+            break;
+        };
+        let lt = pos + rel_lt;
+        out.push_str(&html[pos..lt]);
+        let rest = &lower[lt..];
+        let close_tag = if rest.starts_with("<script") {
+            Some("</script>")
+        } else if rest.starts_with("<style") {
+            Some("</style>")
+        } else if rest.starts_with("<svg") {
+            Some("</svg>")
+        } else {
+            None
+        };
+        if let Some(end_marker) = close_tag {
+            if let Some(rel_end) = rest.find(end_marker) {
+                pos = lt + rel_end + end_marker.len();
+            } else {
+                break;
+            }
+        } else {
+            out.push('<');
+            pos = lt + 1;
+        }
+    }
+    out
+}
+
 pub(crate) fn html_hits(name: &str, base: &Url, source: &str) -> Vec<Hit> {
     static BING_SEL: std::sync::OnceLock<(Selector, Selector, Selector)> = std::sync::OnceLock::new();
     static BAIDU_SEL: std::sync::OnceLock<(Selector, Selector, Selector)> = std::sync::OnceLock::new();
@@ -1105,7 +1155,8 @@ pub(crate) fn html_hits(name: &str, base: &Url, source: &str) -> Vec<Hit> {
     static SO360_SEL: std::sync::OnceLock<(Selector, Selector, Selector)> = std::sync::OnceLock::new();
     static TOUTIAO_SEL: std::sync::OnceLock<(Selector, Selector, Selector)> = std::sync::OnceLock::new();
     static DEFAULT_SEL: std::sync::OnceLock<(Selector, Selector, Selector)> = std::sync::OnceLock::new();
-    let doc = Html::parse_document(source);
+    let stripped = strip_heavy_tags(source);
+    let doc = Html::parse_document(&stripped);
     let (slot, (r, a, s)) = match name {
         "bing" => (&BING_SEL, ("li.b_algo", "h2 a", ".b_caption p, p")),
         "baidu_cn" => (
@@ -1291,6 +1342,25 @@ fn catalog_hits(name: &str, page: &net::Page) -> Option<Vec<Hit>> {
 }
 
 fn text_from_markup(text: &str) -> String {
+    if !text.contains('<') && !text.contains('&') {
+        return compact(std::iter::once(text));
+    }
+    if !text.contains('&') {
+        let mut plain = String::with_capacity(text.len());
+        let mut in_tag = false;
+        for ch in text.chars() {
+            match ch {
+                '<' => {
+                    in_tag = true;
+                    plain.push(' ');
+                }
+                '>' => in_tag = false,
+                _ if !in_tag => plain.push(ch),
+                _ => {}
+            }
+        }
+        return compact(std::iter::once(plain.as_str()));
+    }
     let fragment = Html::parse_fragment(text);
     compact(fragment.root_element().text())
 }

@@ -411,7 +411,7 @@ async fn resolve_httpdns_record(
     record: &str,
 ) -> Vec<SocketAddr> {
     let mut response = None;
-    for no_proxy in [false, true] {
+    for no_proxy in [true, false] {
         let Ok(doh) = pooled_client(resolver, &[], no_proxy) else {
             continue;
         };
@@ -574,7 +574,7 @@ async fn send(url: Url, validators: Option<&Validators>, accept: &str) -> Result
     let addresses = resolve_public_addrs(&url).await?;
     health::request();
     let response = match build_get_request(
-        pooled_client(&url, &addresses, false)?,
+        pooled_client(&url, &addresses, true)?,
         url.clone(),
         validators,
         accept,
@@ -584,7 +584,7 @@ async fn send(url: Url, validators: Option<&Validators>, accept: &str) -> Result
     {
         Ok(response) => response,
         Err(_) => build_get_request(
-            pooled_client(&url, &addresses, true)?,
+            pooled_client(&url, &addresses, false)?,
             url,
             validators,
             accept,
@@ -657,7 +657,7 @@ pub async fn fetch(url: Url, scope: Option<&Origin>) -> Result<Page> {
 pub(crate) async fn fetch_browser_like(url: &Url) -> Option<String> {
     let url = web_url(url.as_str()).ok()?;
     let addresses = resolve_public_addrs(&url).await.ok()?;
-    let client = pooled_client(&url, &addresses, false).ok()?;
+    let client = pooled_client(&url, &addresses, true).ok()?;
     let build = |c: Client| {
         c.get(url.clone())
             .timeout(Duration::from_secs(10))
@@ -672,8 +672,8 @@ pub(crate) async fn fetch_browser_like(url: &Url) -> Option<String> {
     let mut response = match build(client).send().await {
         Ok(resp) => resp,
         Err(_) => {
-            let direct = pooled_client(&url, &addresses, true).ok()?;
-            build(direct).send().await.ok()?
+            let via_proxy = pooled_client(&url, &addresses, false).ok()?;
+            build(via_proxy).send().await.ok()?
         }
     };
     if !response.status().is_success() {
