@@ -1276,6 +1276,7 @@ fn article(raw: &str, url: &Url) -> Result<Article> {
         "script,style,noscript,template,nav,footer,aside,form,dialog,svg,a.self-link:empty,",
         "[hidden],[aria-hidden=true],[role=navigation],[role=banner],[role=contentinfo],",
         ".sr-only,.visually-hidden,.d-none,.is-hidden,.noprint,.printfooter,.mw-jump-link,.mw-empty-elt,",
+        "#comments,.comments,#comment-list,.comment-list,.comment-section,.related-posts,.recommended-posts,.social-share,.share-buttons,.share-links,",
         "#p-lang,.mw-portlet-lang,.translation-banner .translation-banner__switch,",
         ".wp-block-nasa-blocks-secondary-navigation"
     ))
@@ -1456,14 +1457,47 @@ fn readable_root(body: ElementRef<'_>) -> ElementRef<'_> {
                 )
                 .to_ascii_lowercase();
                 let mut score = prose as f64 + 24.0 * stats.punctuation as f64 - 450.0 * density;
-                let content_hint = ["article", "content", "post", "entry", "main", "story"]
-                    .iter()
-                    .any(|hint| hints.contains(hint));
+                let content_hint = [
+                    "article",
+                    "content",
+                    "post",
+                    "entry",
+                    "main",
+                    "story",
+                    "prose",
+                    "markdown",
+                ]
+                .iter()
+                .any(|hint| hints.contains(hint));
                 if content_hint {
                     score += 80.0;
                 }
                 if [
-                    "nav", "menu", "footer", "sidebar", "comment", "promo", "banner",
+                    "article-body",
+                    "post-content",
+                    "entry-content",
+                    "story-body",
+                ]
+                .iter()
+                .any(|hint| hints.contains(hint))
+                {
+                    score += 80.0;
+                }
+                if [
+                    "nav",
+                    "menu",
+                    "footer",
+                    "sidebar",
+                    "comment",
+                    "promo",
+                    "banner",
+                    "related",
+                    "recommend",
+                    "share",
+                    "social",
+                    "breadcrumb",
+                    "pagination",
+                    "pager",
                 ]
                 .iter()
                 .any(|hint| hints.contains(hint))
