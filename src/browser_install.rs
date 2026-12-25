@@ -18,8 +18,8 @@ use tokio::{
 
 static INSTALL_STARTED: AtomicBool = AtomicBool::new(false);
 
-pub(crate) fn ensure_in_background(has_obscura: bool, has_chromium: bool) {
-    if cfg!(test) || (has_obscura && has_chromium) {
+pub(crate) fn ensure_in_background(has_webr: bool, has_chromium: bool) {
+    if cfg!(test) || (has_webr && has_chromium) {
         return;
     }
     if std::env::var("DRJ_AUTO_INSTALL_BROWSERS").is_ok_and(|v| v == "0") {
@@ -29,7 +29,7 @@ pub(crate) fn ensure_in_background(has_obscura: bool, has_chromium: bool) {
         return;
     }
     tokio::spawn(async move {
-        let _ = install_missing(has_obscura, has_chromium).await;
+        let _ = install_missing(has_webr, has_chromium).await;
     });
 }
 
@@ -334,28 +334,26 @@ async fn download_first_mirror(
     false
 }
 
-async fn install_missing(has_obscura: bool, has_chromium: bool) -> Result<()> {
+async fn install_missing(has_webr: bool, has_chromium: bool) -> Result<()> {
     let dir = bin_dir()?;
     let cache_dir = dir.join(".cache");
     tokio::fs::create_dir_all(&cache_dir).await?;
     let client = build_client(Duration::from_secs(300))?;
 
-    if !has_obscura {
+    if !has_webr {
         let mut urls = Vec::new();
-        if let Ok(mirror) = std::env::var("DRJ_OBSCURA_MIRROR") {
+        if let Ok(mirror) = std::env::var("DRJ_WEBR_MIRROR") {
             urls.push(mirror);
         }
         let asset_name = if cfg!(windows) {
-            "obscura-windows-x86_64.zip"
-        } else if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
-            "obscura-macos-arm64.tar.gz"
+            "webr-windows-x64-portable.zip"
         } else if cfg!(target_os = "macos") {
-            "obscura-macos-x86_64.tar.gz"
+            "webr-macos-portable.tar.gz"
         } else {
-            "obscura-linux-x86_64.tar.gz"
+            "webr-linux-x86_64-portable.tar.gz"
         };
         if let Ok(resp) = client
-            .get("https://api.github.com/repos/h4ckf0r0day/obscura/releases/latest")
+            .get("https://api.github.com/repos/agentex-ai/WebR/releases/latest")
             .timeout(Duration::from_secs(10))
             .send()
             .await
@@ -368,15 +366,11 @@ async fn install_missing(has_obscura: bool, has_chromium: bool) -> Result<()> {
         {
             urls.extend(github_mirror_candidates(direct));
         }
-        let fallback_gh = format!(
-            "https://github.com/h4ckf0r0day/obscura/releases/latest/download/{asset_name}"
-        );
+        let fallback_gh =
+            format!("https://github.com/agentex-ai/WebR/releases/latest/download/{asset_name}");
         urls.extend(github_mirror_candidates(&fallback_gh));
-        urls.push(format!(
-            "https://gitee.com/mirrors/obscura/releases/latest/download/{asset_name}"
-        ));
         let archive = cache_dir.join(asset_name);
-        let _ = download_first_mirror(&client, &urls, &archive, &dir.join("obscura")).await;
+        let _ = download_first_mirror(&client, &urls, &archive, &dir.join("webr")).await;
     }
 
     if !has_chromium {

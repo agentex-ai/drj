@@ -259,7 +259,7 @@ pub(crate) async fn read_with_host_target(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LocalFetchEngine {
     SiteAdapter,
-    Obscura,
+    WebR,
     Chromium,
     HttpBrowser,
 }
@@ -267,7 +267,7 @@ enum LocalFetchEngine {
 impl LocalFetchEngine {
     const LADDER: [Self; 4] = [
         Self::SiteAdapter,
-        Self::Obscura,
+        Self::WebR,
         Self::Chromium,
         Self::HttpBrowser,
     ];
@@ -275,7 +275,7 @@ impl LocalFetchEngine {
     fn method_name(self) -> &'static str {
         match self {
             Self::SiteAdapter => "local_site_adapter",
-            Self::Obscura => "local_obscura",
+            Self::WebR => "local_webr",
             Self::Chromium => "local_chromium",
             Self::HttpBrowser => "local_http_browser",
         }
@@ -284,7 +284,7 @@ impl LocalFetchEngine {
     fn attempt_name(self) -> &'static str {
         match self {
             Self::SiteAdapter => "site_adapter",
-            Self::Obscura => "obscura",
+            Self::WebR => "webr",
             Self::Chromium => "chromium",
             Self::HttpBrowser => "http_browser",
         }
@@ -293,7 +293,7 @@ impl LocalFetchEngine {
     fn env_var(self) -> Option<&'static str> {
         match self {
             Self::SiteAdapter | Self::HttpBrowser => None,
-            Self::Obscura => Some("DRJ_OBSCURA_BIN"),
+            Self::WebR => Some("DRJ_WEBR_BIN"),
             Self::Chromium => Some("DRJ_CHROMIUM_BIN"),
         }
     }
@@ -724,11 +724,13 @@ fn find_engine_bin(engine: LocalFetchEngine) -> Option<std::path::PathBuf> {
     if let Some(home) = dirs::home_dir() {
         let bin_dir = home.join(".drj").join("bin");
         let candidates: &[&str] = match engine {
-            LocalFetchEngine::Obscura => &[
-                "obscura.exe",
-                "obscura",
-                "obscura/obscura.exe",
-                "obscura/obscura",
+            LocalFetchEngine::WebR => &[
+                "webrd.exe",
+                "webrd",
+                "webr/webrd.exe",
+                "webr/webrd",
+                "webr/bin/webrd.exe",
+                "webr/bin/webrd",
             ],
             LocalFetchEngine::Chromium => &[
                 "chromium.exe",
@@ -752,7 +754,7 @@ fn find_engine_bin(engine: LocalFetchEngine) -> Option<std::path::PathBuf> {
         }
     }
     match engine {
-        LocalFetchEngine::Obscura => find_in_path(&["obscura.exe", "obscura"]),
+        LocalFetchEngine::WebR => find_in_path(&["webrd.exe", "webrd"]),
         LocalFetchEngine::SiteAdapter | LocalFetchEngine::HttpBrowser => None,
         LocalFetchEngine::Chromium => {
             if let Some(found) = find_in_path(&[
@@ -794,16 +796,152 @@ fn find_engine_bin(engine: LocalFetchEngine) -> Option<std::path::PathBuf> {
     }
 }
 
+struct WebRDaemon {
+    child: tokio::process::Child,
+    base_url: String,
+    token: String,
+    client: reqwest::Client,
+}
+
+static WEBR_DAEMON: std::sync::OnceLock<tokio::sync::Mutex<Option<WebRDaemon>>> =
+    std::sync::OnceLock::new();
+
+async fn start_webr_daemon(bin: &std::path::Path) -> Option<WebRDaemon> {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .ok()?
+        .local_addr()
+        .ok()?
+        .port();
+    let token = format!(
+        "drj-{}-{}",
+        std::process::id(),
+        jiff::Timestamp::now().as_nanosecond()
+    );
+    let listen = format!("127.0.0.1:{port}");
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.args(["--listen", &listen, "--token", &token])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let child = cmd.spawn().ok()?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .ok()?;
+    let base_url = format!("http://{listen}");
+    for _ in 0..30 {
+        if let Ok(resp) = client
+            .get(format!("{base_url}/v1/health"))
+            .timeout(Duration::from_millis(250))
+            .send()
+            .await
+            && resp.status().is_success()
+        {
+            return Some(WebRDaemon {
+                child,
+                base_url,
+                token,
+                client,
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
+async fn run_webr_engine(bin: &std::path::Path, url: &Url) -> Option<String> {
+    let mutex = WEBR_DAEMON.get_or_init(|| tokio::sync::Mutex::new(None));
+    let (base_url, token, client) = {
+        let mut guard = mutex.lock().await;
+        let alive = match guard.as_mut() {
+            Some(d) => matches!(d.child.try_wait(), Ok(None)),
+            None => false,
+        };
+        if !alive {
+            *guard = start_webr_daemon(bin).await;
+        }
+        let d = guard.as_ref()?;
+        (d.base_url.clone(), d.token.clone(), d.client.clone())
+    };
+    let auth = format!("Bearer {token}");
+    let sess: Value = client
+        .post(format!("{base_url}/v1/sessions"))
+        .header(reqwest::header::AUTHORIZATION, &auth)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    let sid = sess["session_id"].as_str()?.to_owned();
+    let res = async {
+        let page: Value = client
+            .post(format!("{base_url}/v1/sessions/{sid}/pages"))
+            .header(reqwest::header::AUTHORIZATION, &auth)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        let pid = page["page_id"].as_str()?;
+        let nav = client
+            .post(format!("{base_url}/v1/pages/{pid}/navigate"))
+            .header(reqwest::header::AUTHORIZATION, &auth)
+            .json(&serde_json::json!({"url": url.as_str(), "return_snapshot": false}))
+            .send()
+            .await
+            .ok()?;
+        if !nav.status().is_success() {
+            return None;
+        }
+        let snap: Value = client
+            .post(format!("{base_url}/v1/pages/{pid}/snapshot"))
+            .header(reqwest::header::AUTHORIZATION, &auth)
+            .json(&serde_json::json!({"mode": "reader", "since_epoch": 0}))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        let reader = &snap["reader"];
+        let body = reader["body_markdown"].as_str().unwrap_or("").trim();
+        if body.is_empty() {
+            return None;
+        }
+        let title = reader["title"].as_str().unwrap_or("").trim();
+        if title.is_empty() || body.starts_with('#') {
+            Some(body.to_owned())
+        } else {
+            Some(format!("# {title}\n\n{body}"))
+        }
+    }
+    .await;
+    let _ = client
+        .delete(format!("{base_url}/v1/sessions/{sid}"))
+        .header(reqwest::header::AUTHORIZATION, &auth)
+        .send()
+        .await;
+    res
+}
+
 async fn run_local_engine(
     engine: LocalFetchEngine,
     bin: &std::path::Path,
     url: &Url,
 ) -> Option<String> {
+    if engine == LocalFetchEngine::WebR {
+        return run_webr_engine(bin, url).await;
+    }
     let mut cmd = tokio::process::Command::new(bin);
     match engine {
-        LocalFetchEngine::Obscura => {
-            cmd.args(["fetch", url.as_str()]);
-        }
         LocalFetchEngine::Chromium => {
             cmd.args([
                 "--headless=new",
@@ -814,7 +952,9 @@ async fn run_local_engine(
                 url.as_str(),
             ]);
         }
-        LocalFetchEngine::SiteAdapter | LocalFetchEngine::HttpBrowser => return None,
+        LocalFetchEngine::SiteAdapter | LocalFetchEngine::WebR | LocalFetchEngine::HttpBrowser => {
+            return None;
+        }
     }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -852,9 +992,9 @@ async fn run_local_engine(
 }
 
 async fn try_local_engine_ladder(page: &mut Page, base: &Reading) -> Option<Reading> {
-    let has_obscura = find_engine_bin(LocalFetchEngine::Obscura).is_some();
+    let has_webr = find_engine_bin(LocalFetchEngine::WebR).is_some();
     let has_chromium = find_engine_bin(LocalFetchEngine::Chromium).is_some();
-    crate::browser_install::ensure_in_background(has_obscura, has_chromium);
+    crate::browser_install::ensure_in_background(has_webr, has_chromium);
 
     let mut attempts = base.attempts.clone();
     for engine in LocalFetchEngine::LADDER {
@@ -896,7 +1036,9 @@ fn extract_local_engine_output(
     raw: &str,
     attempts: &[&'static str],
 ) -> Option<Reading> {
-    if engine == LocalFetchEngine::SiteAdapter && !raw.trim_start().starts_with('<') {
+    if matches!(engine, LocalFetchEngine::SiteAdapter | LocalFetchEngine::WebR)
+        && !raw.trim_start().starts_with('<')
+    {
         let trimmed = raw.trim();
         if trimmed.chars().count() < 64 {
             return None;
@@ -1721,7 +1863,7 @@ mod tests {
             LocalFetchEngine::LADDER,
             [
                 LocalFetchEngine::SiteAdapter,
-                LocalFetchEngine::Obscura,
+                LocalFetchEngine::WebR,
                 LocalFetchEngine::Chromium,
                 LocalFetchEngine::HttpBrowser,
             ]
@@ -1814,16 +1956,16 @@ mod tests {
         };
         let rendered_html = r#"<html><head><title>Rendered SPA</title></head><body><main><h1>Rendered SPA</h1><p>This dynamic article body was rendered by a headless browser engine with enough readable prose to pass extraction.</p></main></body></html>"#;
         let reading = extract_local_engine_output(
-            LocalFetchEngine::Obscura,
+            LocalFetchEngine::WebR,
             &mut page,
             rendered_html,
-            &["http", "obscura"],
+            &["http", "webr"],
         )
         .expect("rendered html should extract");
-        assert_eq!(reading.method, "local_obscura");
+        assert_eq!(reading.method, "local_webr");
         assert_eq!(reading.title, "Rendered SPA");
         assert!(reading.body.as_deref().unwrap().contains("dynamic article body"));
-        assert_eq!(reading.attempts, vec!["http", "obscura"]);
+        assert_eq!(reading.attempts, vec!["http", "webr"]);
 
         let challenge_html = r#"<html><head><title>Captcha</title></head><body><form id="captcha"></form></body></html>"#;
         assert!(
