@@ -833,7 +833,7 @@ async fn start_webr_daemon(bin: &std::path::Path) -> Option<WebRDaemon> {
         .build()
         .ok()?;
     let base_url = format!("http://{listen}");
-    for _ in 0..30 {
+    for _ in 0..100 {
         if let Ok(resp) = client
             .get(format!("{base_url}/v1/health"))
             .timeout(Duration::from_millis(250))
@@ -848,9 +848,44 @@ async fn start_webr_daemon(bin: &std::path::Path) -> Option<WebRDaemon> {
                 client,
             });
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
     }
     None
+}
+
+fn webr_nodes_to_markdown(snap: &Value) -> Option<String> {
+    let nodes = snap["nodes"].as_array()?;
+    let mut lines = Vec::new();
+    for node in nodes {
+        let role = node["role"].as_str().unwrap_or("");
+        match role {
+            "heading" => {
+                let name = node["name"].as_str().unwrap_or("").trim();
+                if !name.is_empty() {
+                    let level = node["level"].as_u64().unwrap_or(1).clamp(1, 6) as usize;
+                    lines.push(format!("{} {name}", "#".repeat(level)));
+                }
+            }
+            "text" => {
+                let text = node["text"].as_str().unwrap_or("").trim();
+                if !text.is_empty() {
+                    lines.push(text.to_owned());
+                }
+            }
+            "link" => {
+                if node["children"].as_array().is_none_or(Vec::is_empty) {
+                    let name = node["name"].as_str().unwrap_or("").trim();
+                    if !name.is_empty() {
+                        lines.push(name.to_owned());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let joined = lines.join("\n\n");
+    let trimmed = joined.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 async fn run_webr_engine(bin: &std::path::Path, url: &Url) -> Option<String> {
@@ -894,7 +929,11 @@ async fn run_webr_engine(bin: &std::path::Path, url: &Url) -> Option<String> {
         let nav = client
             .post(format!("{base_url}/v1/pages/{pid}/navigate"))
             .header(reqwest::header::AUTHORIZATION, &auth)
-            .json(&serde_json::json!({"url": url.as_str(), "return_snapshot": false}))
+            .json(&serde_json::json!({
+                "url": url.as_str(),
+                "timeout_ms": 5000,
+                "return_snapshot": false
+            }))
             .send()
             .await
             .ok()?;
@@ -913,10 +952,20 @@ async fn run_webr_engine(bin: &std::path::Path, url: &Url) -> Option<String> {
             .ok()?;
         let reader = &snap["reader"];
         let body = reader["body_markdown"].as_str().unwrap_or("").trim();
-        if body.is_empty() {
-            return None;
-        }
         let title = reader["title"].as_str().unwrap_or("").trim();
+        if body.is_empty() {
+            let full: Value = client
+                .post(format!("{base_url}/v1/pages/{pid}/snapshot"))
+                .header(reqwest::header::AUTHORIZATION, &auth)
+                .json(&serde_json::json!({"mode": "full", "since_epoch": 0}))
+                .send()
+                .await
+                .ok()?
+                .json()
+                .await
+                .ok()?;
+            return webr_nodes_to_markdown(&full);
+        }
         if title.is_empty() || body.starts_with('#') {
             Some(body.to_owned())
         } else {
@@ -1694,6 +1743,22 @@ fn readable_root(body: ElementRef<'_>) -> ElementRef<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webr_nodes_to_markdown_extracts_minimal_spa() {
+        let snap = serde_json::json!({
+            "nodes": [
+                {"ref": "n1", "role": "document", "name": "SPA Test", "children": ["n2", "n3"]},
+                {"ref": "n2", "role": "heading", "level": 1, "name": "Hydrated Dashboard"},
+                {"ref": "n3", "role": "paragraph", "children": ["n4"]},
+                {"ref": "n4", "role": "text", "text": "Metric: 42.5 ms latency from QuickJS DOM."}
+            ]
+        });
+        assert_eq!(
+            webr_nodes_to_markdown(&snap).as_deref(),
+            Some("# Hydrated Dashboard\n\nMetric: 42.5 ms latency from QuickJS DOM.")
+        );
+    }
 
     #[test]
     fn nested_main_omits_link_menus_but_keeps_neighboring_prose() -> Result<()> {

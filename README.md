@@ -89,7 +89,7 @@ PDF 摘录带页码。爬取可凭任务编号续跑，也可与上次采集结�
 
 - **零配置开箱即用**：**无需 `drj.config`、无需 API Key 或环境变量**，单二进制即可通过 CLI 或 stdio MCP 接入任意 Agent 宿主。
 - **多路并发与国内直连网络栈**：`web_search` 支持 **`queries`（1–8 路）批量并发检索**；针对中文查询**自动路由国内直连引擎**（`baidu_cn`、`sogou_cn`、`so360_cn`、`toutiao_cn`）并按实时健康度动态优选 Top-3；**默认跟随系统代理并在失败时自动切换 `no_proxy` 重试**，内置 **4 路竞速 HTTPDNS**（自建 Cloudflare Worker 节点 + AliDNS + DNSPod + `1.1.1.1`）。
-- **多层本地提取阶梯与自动下载**：按 **`SiteAdapter -> Obscura -> Chromium -> HttpBrowser -> Chrome Relay`** 阶梯自动降级；内置**测速切通道与断点续传**的浏览器自动下载器（支持 `gh-proxy` / `gitee` / `npmmirror` 兜底）。
+- **多层本地提取阶梯与自动下载**：按 **`SiteAdapter -> WebR -> Chromium -> HttpBrowser -> Chrome Relay`** 阶梯自动降级；内置**测速切通道与断点续传**的浏览器自动下载器（支持 `gh-proxy` / `gitee` / `npmmirror` 兜底）。
 - **纯 Rust 站点直连与垂类扩展**：**无需浏览器即可原生解析**知乎、小红书、B 站（视频/评论/字幕）、YouTube 字幕、V2EX、Reddit、Hacker News 及 `__NEXT_DATA__` 页面，并扩展 `36kr_rss`、`ithome_rss`、`sspai_rss`、`arstechnica_rss`、`openalex`、`arxiv`、`bilibili_video`、`v2ex_hot`、`github_repos` 等垂类数据源。
 - **原生 OCR 与离线语音转写**：内置 **Windows WinRT OCR / macOS Vision OCR**，以及**纯 Rust 16kHz 单声道 WAV 重采样、45 秒分段与系统离线语音识别**（macOS 需在系统设置中开启「听写/Siri」；Linux 暂不支持）。
 - **轻量单二进制与无 SQLite 架构**：采用**内存缓存 + 原子 JSON / 文件锁 JSONL**（可选 `DRJ_TRACE_JSONL=1` 调试埋点），Windows 发行版体积仅 **~7 MB**。
@@ -98,35 +98,35 @@ PDF 摘录带页码。爬取可凭任务编号续跑，也可与上次采集结�
 
 ## 公开评测
 
-v0.29.7 在 Windows x64 上完成了高可用与 Relay（14 场景 × 5 次 = 70 次）、130 页 Mozilla Readability 离线正文提取、离线 PDF 提取与新增特性微基准复测；公网搜索、在线阅读、爬取与研究套件沿用对应语料评测。各组加粗显示较优的成绩。对照基线为 DDGS 9.16.1（Yahoo）、Crawl4AI 0.9.6 和 pypdf 7.2.0。首页图表全部采用稳定的 PNG 输出，详细表格默认折叠。 [语料、评测报告与复现](bench/README.md)
+v0.29.8 在 Windows x64 上完成了高可用与 Relay（14 场景 × 5 次 = 70 次）、130 页 Mozilla Readability 离线正文提取、**WebR 兜底内核实测**与 **`SKILL.md` 6 组隔离子代理消融实验**；搜索、公网阅读、离线 PDF、爬取与研究套件沿用对应语料评测。各组加粗显示较优的成绩。对照基线为 DDGS 9.16.1（Yahoo）、Crawl4AI 0.9.6 和 pypdf 7.2.0。首页图表全部采用稳定的 PNG 输出，详细表格默认折叠。 [语料、评测报告与复现](bench/README.md)
 
-[![v0.29.7 测评重点分数](docs/assets/bench/v0.29.7-benchmark-scores.png)](docs/assets/bench/v0.29.7-benchmark-scores.png)
+[![v0.29.8 测评重点分数](docs/assets/bench/v0.29.8-benchmark-scores.png)](docs/assets/bench/v0.29.8-benchmark-scores.png)
 
 ### 高可用与 Relay
 
-[![v0.29.7 高可用与 Relay 场景耗时与通过率](docs/assets/bench/v0.29.7-ha-relay.png)](docs/assets/bench/v0.29.7-ha-relay.png)
+[![v0.29.8 高可用与 Relay 场景耗时与通过率](docs/assets/bench/v0.29.8-ha-relay.png)](docs/assets/bench/v0.29.8-ha-relay.png)
 
-14 个场景共运行 70 次，全部通过（100%）。单次运行 P50 为 **0.58–0.71 ms**，P95 为 **0.62–1.10 ms**。
+14 个场景共运行 70 次，全部通过（100%）。单次运行 P50 为 **0.59–1.34 ms**，P95 为 **0.62–2.32 ms**。
 
 <details>
 <summary>展开高可用与 Relay 详细表格（14 个场景 · 70 次运行）</summary>
 
 | 场景 | P50 ms | P95 ms | 通过率 |
 |---|---:|---:|---:|
-| Profile 隔离 | 0.64 | 1.10 | 100% |
-| 引擎参数校验 | 0.62 | 0.65 | 100% |
-| 挑战页识别 | 0.71 | 0.90 | 100% |
-| 挑战页不重放引擎 | 0.68 | 0.70 | 100% |
-| 可重试引擎回退 | 0.67 | 0.75 | 100% |
-| 已有目标不重放 | 0.67 | 0.74 | 100% |
-| 不可重试错误不回退 | 0.60 | 0.64 | 100% |
-| 家庭节点会话交接 | 0.67 | 0.73 | 100% |
-| 交接失败不重放 | 0.67 | 0.69 | 100% |
-| Relay 会话快照 | 0.67 | 0.70 | 100% |
-| 空会话列表 | 0.64 | 0.69 | 100% |
-| 会话浏览器读取 | 0.64 | 0.72 | 100% |
-| 授权站点拒绝 | 0.67 | 0.69 | 100% |
-| 缺失浏览器能力 | 0.58 | 0.62 | 100% |
+| Profile 隔离 | 1.34 | 2.32 | 100% |
+| 引擎参数校验 | 1.16 | 1.22 | 100% |
+| 挑战页识别 | 1.24 | 1.49 | 100% |
+| 挑战页不重放引擎 | 0.81 | 0.91 | 100% |
+| 可重试引擎回退 | 0.79 | 0.81 | 100% |
+| 已有目标不重放 | 0.84 | 0.93 | 100% |
+| 不可重试错误不回退 | 0.87 | 0.89 | 100% |
+| 家庭节点会话交接 | 0.85 | 0.88 | 100% |
+| 交接失败不重放 | 0.79 | 0.83 | 100% |
+| Relay 会话快照 | 0.71 | 0.72 | 100% |
+| 空会话列表 | 0.70 | 0.71 | 100% |
+| 会话浏览器读取 | 0.66 | 0.82 | 100% |
+| 授权站点拒绝 | 0.64 | 0.69 | 100% |
+| 缺失浏览器能力 | 0.59 | 0.62 | 100% |
 
 </details>
 
@@ -177,19 +177,39 @@ v0.29.7 在 Windows x64 上完成了高可用与 Relay（14 场景 × 5 次 = 70
 | 指标 | DRJ | Crawl4AI |
 |---|---:|---:|
 | 可用率 | 100.0% | 100.0% |
-| 正文精确率 | **87.6%** | 70.5% |
-| 正文召回 | **98.9%** | 98.7% |
-| 正文 F1 | **91.5%** | 78.3% |
-| P50 毫秒 | **7.48** | 47.31 |
-| P95 毫秒 | **28.94** | 175.16 |
+| 正文精确率 | **87.9%** | 70.5% |
+| 正文召回 | **98.8%** | 98.7% |
+| 正文 F1 | **91.7%** | 78.3% |
+| P50 毫秒 | **8.31** | 48.97 |
+| P95 毫秒 | **31.38** | 185.99 |
 
 两款工具读取同一份 Mozilla Readability HTML 归档，按页计算后对 130 页等权平均。 [运行配置](bench/data/readability/run.json) · [逐页结果](bench/data/readability/samples.jsonl)
 
 </details>
 
-### 新增特性离线基准（v0.29.7）
+### WebR 兜底内核与 `SKILL.md` 消融（v0.29.8）
 
-[![v0.29.7 新增特性离线基准卡片](docs/assets/bench/v0.29.7-offline-features.png)](docs/assets/bench/v0.29.7-offline-features.png)
+[![v0.29.8 WebR 与 SKILL.md 消融实测](docs/assets/bench/v0.29.8-webr-ablation.png)](docs/assets/bench/v0.29.8-webr-ablation.png)
+
+<details>
+<summary>展开 WebR 内核实测与 SKILL.md 6 组隔离子代理消融表格</summary>
+
+- **WebR (`webrd.exe`) 实测**：便携二进制 **`2.24 MiB`**（`2,344,960` B，对比 Lightpanda ~74 MB / Chromium ~300 MB），冷启动 `1,181.16 ms`，轻量 JS SPA 热态 P50 **`135.14 ms`**，外链 CSS `display: none` / `visibility: hidden` **0% 泄漏**；`nytimes-1`（309,181 B）正文压缩至 `5,102 B`（1.65%）。
+
+| `SKILL.md` 消融条件 | 工具调用 | 4xx 错误 | 错误率 | 响应估算 Token |
+|---|---:|---:|---:|---:|
+| **C1: 完整 `SKILL.md`** | **12** | **0** | **0.0%** | **473** |
+| C3: 消融 §2 结构化与会话交接 | 14 | 1 | 7.1% | 535 |
+| C2: 消融 §1 `web_task` 入口 | 15 | 3 | 20.0% | 534 |
+| C5: 消融 §4 `web_crawl`/`web_monitor` | 15 | 3 | 20.0% | 519 |
+| C4: 消融 §3 `web_evidence` 规范 | 17 | 5 | 29.4% | 567 |
+| C0: 无 `SKILL.md` | 26 | 13 | 50.0% | 739 |
+
+</details>
+
+### 新增特性离线基准（v0.29.8）
+
+[![v0.29.8 新增特性离线基准卡片](docs/assets/bench/v0.29.8-offline-features.png)](docs/assets/bench/v0.29.8-offline-features.png)
 
 <details>
 <summary>展开新增特性离线基准（SiteAdapter · 音频重采样 · JSONL 存储 · 离线 PDF）</summary>

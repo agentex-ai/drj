@@ -91,7 +91,7 @@ DiRenJie includes public web search, official documentation indexes, HTTP fetchi
 
 - **Zero-config out of the box**: **No `drj.config`, no API keys, and no environment variables required**—a single binary works via CLI or stdio MCP in any agent host.
 - **Concurrent batch search & domestic CN routing**: `web_search` supports **1–8 parallel `queries`**; Chinese queries **automatically route through direct domestic engines** (`baidu_cn`, `sogou_cn`, `so360_cn`, `toutiao_cn`) with dynamic Top-3 health ranking; **follows system proxy by default with automatic `no_proxy` retry** and **4-tier raced HTTPDNS** (Cloudflare Worker + AliDNS + DNSPod + `1.1.1.1`).
-- **Multi-tier local extraction ladder & auto-downloader**: Falls back across **`SiteAdapter -> Obscura -> Chromium -> HttpBrowser -> Chrome Relay`**, with a built-in **speed-tested, resumable browser downloader** (`gh-proxy` / `gitee` / `npmmirror` fallbacks).
+- **Multi-tier local extraction ladder & auto-downloader**: Falls back across **`SiteAdapter -> WebR -> Chromium -> HttpBrowser -> Chrome Relay`**, with a built-in **speed-tested, resumable browser downloader** (`gh-proxy` / `gitee` / `npmmirror` fallbacks).
 - **Pure-Rust site adapters & expanded vertical sources**: **Browser-free native structured extraction** for Zhihu, Xiaohongshu, Bilibili (video, comments, subtitles), YouTube subtitles, V2EX, Reddit, Hacker News, and `__NEXT_DATA__`, plus `36kr_rss`, `ithome_rss`, `sspai_rss`, `arstechnica_rss`, `openalex`, `arxiv`, `bilibili_video`, `v2ex_hot`, and `github_repos`.
 - **Native OCR & offline ASR**: Built-in **Windows WinRT OCR / macOS Vision OCR** and **pure-Rust 16 kHz mono WAV resampling + 45 s segmentation + OS offline speech recognition** (macOS requires Siri & Dictation enabled; Linux unsupported).
 - **Slim single binary & SQLite-free storage**: Uses **in-memory caches + atomic JSON / file-locked JSONL** (`DRJ_TRACE_JSONL=1` optional trace), yielding a **~7 MB** Windows release binary.
@@ -100,35 +100,35 @@ Research uses local rules to match exact technical terms such as `v-for` and `Re
 
 ## Public benchmarks
 
-v0.29.7 reran High Availability & Relay (14 scenarios × 5 runs = 70 runs), the 130-page offline Mozilla Readability suite, offline PDF extraction, and new-feature micro-benchmarks on Windows x64, alongside the existing search/live-reading/crawl/research corpora. Bold marks the stronger value within each comparison. The baselines are DDGS 9.16.1 (Yahoo), Crawl4AI 0.9.6 and pypdf 7.2.0. The README uses static PNG charts for consistent GitHub rendering, and detailed tables are collapsed by default. [Datasets, benchmark reports and reproduction](bench/README.md)
+v0.29.8 reran High Availability & Relay (14 scenarios × 5 runs = 70 runs), the 130-page offline Mozilla Readability suite, **WebR fallback runtime benchmarks**, and a **6-condition isolated `SKILL.md` ablation study** on Windows x64, alongside the existing search/live-reading/offline-PDF/crawl/research corpora. Bold marks the stronger value within each comparison. The baselines are DDGS 9.16.1 (Yahoo), Crawl4AI 0.9.6 and pypdf 7.2.0. The README uses static PNG charts for consistent GitHub rendering, and detailed tables are collapsed by default. [Datasets, benchmark reports and reproduction](bench/README.md)
 
-[![v0.29.7 benchmark highlights](docs/assets/bench/v0.29.7-benchmark-scores.en.png)](docs/assets/bench/v0.29.7-benchmark-scores.en.png)
+[![v0.29.8 benchmark highlights](docs/assets/bench/v0.29.8-benchmark-scores.en.png)](docs/assets/bench/v0.29.8-benchmark-scores.en.png)
 
 ### High availability and Relay
 
-[![v0.29.7 high-availability and Relay latency and pass rate](docs/assets/bench/v0.29.7-ha-relay.en.png)](docs/assets/bench/v0.29.7-ha-relay.en.png)
+[![v0.29.8 high-availability and Relay latency and pass rate](docs/assets/bench/v0.29.8-ha-relay.en.png)](docs/assets/bench/v0.29.8-ha-relay.en.png)
 
-All 14 scenarios passed across 70 runs (100%). Single-run P50 is **0.58–0.71 ms** and P95 is **0.62–1.10 ms**.
+All 14 scenarios passed across 70 runs (100%). Single-run P50 is **0.59–1.34 ms** and P95 is **0.62–2.32 ms**.
 
 <details>
 <summary>Show the high-availability and Relay table (14 scenarios · 70 runs)</summary>
 
 | Scenario | P50 ms | P95 ms | Pass rate |
 |---|---:|---:|---:|
-| Profile isolation | 0.64 | 1.10 | 100% |
-| Engine validation | 0.62 | 0.65 | 100% |
-| Challenge classification | 0.71 | 0.90 | 100% |
-| Challenge without engine replay | 0.68 | 0.70 | 100% |
-| Retryable engine fallback | 0.67 | 0.75 | 100% |
-| Existing target no replay | 0.67 | 0.74 | 100% |
-| Non-retryable error no fallback | 0.60 | 0.64 | 100% |
-| Family-node handoff | 0.67 | 0.73 | 100% |
-| Failed handoff no replay | 0.67 | 0.69 | 100% |
-| Relay session snapshot | 0.67 | 0.70 | 100% |
-| Empty session list | 0.64 | 0.69 | 100% |
-| Session browser read | 0.64 | 0.72 | 100% |
-| Site authorization denied | 0.67 | 0.69 | 100% |
-| Missing browser capability | 0.58 | 0.62 | 100% |
+| Profile isolation | 1.34 | 2.32 | 100% |
+| Engine validation | 1.16 | 1.22 | 100% |
+| Challenge classification | 1.24 | 1.49 | 100% |
+| Challenge without engine replay | 0.81 | 0.91 | 100% |
+| Retryable engine fallback | 0.79 | 0.81 | 100% |
+| Existing target no replay | 0.84 | 0.93 | 100% |
+| Non-retryable error no fallback | 0.87 | 0.89 | 100% |
+| Family-node handoff | 0.85 | 0.88 | 100% |
+| Failed handoff no replay | 0.79 | 0.83 | 100% |
+| Relay session snapshot | 0.71 | 0.72 | 100% |
+| Empty session list | 0.70 | 0.71 | 100% |
+| Session browser read | 0.66 | 0.82 | 100% |
+| Site authorization denied | 0.64 | 0.69 | 100% |
+| Missing browser capability | 0.59 | 0.62 | 100% |
 
 </details>
 
@@ -179,19 +179,39 @@ The expanded suite covers nine languages. Default benchmark runs make zero model
 | Metric | DRJ | Crawl4AI |
 |---|---:|---:|
 | Availability | 100.0% | 100.0% |
-| Main-text precision | **87.6%** | 70.5% |
-| Main-text recall | **98.9%** | 98.7% |
-| Main-text F1 | **91.5%** | 78.3% |
-| P50 ms | **7.48** | 47.31 |
-| P95 ms | **28.94** | 175.16 |
+| Main-text precision | **87.9%** | 70.5% |
+| Main-text recall | **98.8%** | 98.7% |
+| Main-text F1 | **91.7%** | 78.3% |
+| P50 ms | **8.31** | 48.97 |
+| P95 ms | **31.38** | 185.99 |
 
 Both tools read the same Mozilla Readability HTML archive on Windows x64. Metrics are scored per page and averaged over all 130 pages. [Run configuration](bench/data/readability/run.json) · [Per-page results](bench/data/readability/samples.jsonl)
 
 </details>
 
-### New feature offline benchmarks (v0.29.7)
+### WebR & `SKILL.md` ablation (v0.29.8)
 
-[![v0.29.7 new feature offline benchmark cards](docs/assets/bench/v0.29.7-offline-features.en.png)](docs/assets/bench/v0.29.7-offline-features.en.png)
+[![v0.29.8 WebR and SKILL.md ablation benchmarks](docs/assets/bench/v0.29.8-webr-ablation.en.png)](docs/assets/bench/v0.29.8-webr-ablation.en.png)
+
+<details>
+<summary>Show WebR runtime & 6-condition isolated SKILL.md ablation table</summary>
+
+- **WebR (`webrd.exe`)**: Portable binary **`2.24 MiB`** (`2,344,960` B vs Lightpanda ~74 MB / Chromium ~300 MB), cold start `1,181.16 ms`, warm JS SPA P50 **`135.14 ms`**, external-CSS `display: none` / `visibility: hidden` **0% leak**; `nytimes-1` (`309,181` B) compressed to `5,102` B (1.65%).
+
+| `SKILL.md` Ablation Condition | Tool Calls | 4xx Errors | Error Rate | Est. Resp Tokens |
+|---|---:|---:|---:|---:|
+| **C1: Full `SKILL.md`** | **12** | **0** | **0.0%** | **473** |
+| C3: − §2 Structured & Handoff | 14 | 1 | 7.1% | 535 |
+| C2: − §1 `web_task` Entrypoint | 15 | 3 | 20.0% | 534 |
+| C5: − §4 `web_crawl` & `web_monitor` | 15 | 3 | 20.0% | 519 |
+| C4: − §3 `web_evidence` Rules | 17 | 5 | 29.4% | 567 |
+| C0: No `SKILL.md` | 26 | 13 | 50.0% | 739 |
+
+</details>
+
+### New feature offline benchmarks (v0.29.8)
+
+[![v0.29.8 new feature offline benchmark cards](docs/assets/bench/v0.29.8-offline-features.en.png)](docs/assets/bench/v0.29.8-offline-features.en.png)
 
 <details>
 <summary>Show new-feature offline benchmarks (SiteAdapter · audio resampling · JSONL store · offline PDF)</summary>
